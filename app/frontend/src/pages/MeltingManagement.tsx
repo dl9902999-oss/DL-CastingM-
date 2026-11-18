@@ -1,6 +1,16 @@
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
+import { voidMelt } from '@/lib/meltOperations';
+import MeltHistory from '@/components/melting/MeltHistory';
+import { meltWarnings } from '@/lib/meltWarnings';
+import { furnaceFromNumber, validateMeltInput } from '@/lib/meltValidation';
+import { localDate, csvCell } from '@/lib/meltingUtils';
+import { readCloudPourings } from '@/lib/pouringService';
+import { readMeltBundle, saveMeltBundle, bundleMaterials, bundleChemistry, type MeltBundle } from '@/lib/meltBundle';
+import { preparePourings, type PouringDraft } from '@/lib/pouringData';
+import type { MeltPouring } from '@/lib/supabaseStore';
 import { batchItem } from '@/lib/workOrderItems';
 import { useState, useEffect, useMemo } from 'react';
-import { calculateSequences, compareMelts, formatHeat, furnaceBody, loadSequenceRecords, saveSequenceRecord } from '@/lib/meltSequence';
+import { calculateSequences, compareMelts, formatHeat, furnaceBody, loadSequenceRecords } from '@/lib/meltSequence';
 import { useSyncTrigger } from '@/hooks/useSyncedData';
 import AppLayout from '@/components/layout/AppLayout';
 import { Button } from '@/components/ui/button';
@@ -19,7 +29,6 @@ import {
   dsGetMeltChemistry, dsCreateMeltChemistry, dsDeleteMeltChemistry,
   dsRecalcMeltRecord, dsGetMeltTargetRange, dsSaveMeltTargetRange, dsDeleteMeltTargetRange,
   dsGetMoldingBatches, dsGetWorkOrders,
-  dsGetMeltPourings, dsCreateMeltPouring, dsUpdateMeltPouring, dsDeleteMeltPouring,
   dsGetMeltPresetRecipes, dsCreateMeltPresetRecipe, dsUpdateMeltPresetRecipe, dsDeleteMeltPresetRecipe,
   dsGetMeltMaterialSpecs, dsCreateMeltMaterialSpec, dsUpdateMeltMaterialSpec, dsDeleteMeltMaterialSpec,
   dsGetMeltMaterialOptions, dsCreateMeltMaterialOption, dsDeleteMeltMaterialOption,
@@ -312,8 +321,11 @@ function formatSpecRange(ranges: Record<string, number>, el: string): string {
 }
 
 export default function MeltingManagement() {
+  const [showHistory,setShowHistory]=useState(false);
+  const [alertLimits,setAlertLimits]=useState({energy:'',residual:''});
   const [records, setRecords] = useState<MeltRecord[]>([]);
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [copySource, setCopySource] = useState<MeltRecord | null>(null);
   const [editingRecord, setEditingRecord] = useState<MeltRecord | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   // 每次儲存／刪除後遞增，強制清單卡片重新載入投料與成份明細，
@@ -388,65 +400,16 @@ export default function MeltingManagement() {
   };
 
   const handleDelete = async (record: MeltRecord) => {
-    if (!window.confirm(`確定要刪除熔解紀錄 ${record.melt_no} 嗎？`)) return;
-    try {
-      await deleteMeltRecord(record.id);
-      await refreshRecords();
-      toast({ title: '熔解紀錄已刪除' });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error('[MeltingManagement] Delete failed:', err);
-      if (msg.includes('policy') || msg.includes('permission') || msg.includes('row-level security')) {
-        toast({ title: '權限不足，刪除失敗', description: '資料已暫存本地，連線恢復後將自動同步', variant: 'destructive' });
-      } else if (msg.includes('foreign') || msg.includes('constraint')) {
-        toast({ title: '此熔解紀錄有關聯資料，無法刪除', variant: 'destructive' });
-      } else {
-        toast({ title: '刪除失敗，請稍後再試', variant: 'destructive' });
-      }
-    }
+    const reason=window.prompt(`作廢 ${record.melt_no}：請填寫原因。作廢後保留歷程，但不再計入有效生產與庫存。`);
+    if(!reason?.trim()) return;
+    try { await voidMelt(record.id,reason.trim()); await refreshRecords();toast({title:'已作廢並保留歷程'}); }
+    catch(err){toast({title:'作廢未完成',description:err instanceof Error?err.message:'請重新讀取後重試',variant:'destructive'});}
   };
 
-  const handleCopyLast = async () => {
-    const sorted = [...records].sort((a, b) => b.created_at.localeCompare(a.created_at));
-    if (sorted.length === 0) {
-      toast({ title: '無可複製的紀錄', variant: 'destructive' });
-      return;
-    }
-    const last = sorted[0];
-    try {
-      const newRecord = await createMeltRecord({
-        melt_date: new Date().toISOString().slice(0, 10),
-        material_grade: last.material_grade,
-        furnace_no: last.furnace_no,
-        power_kwh: last.power_kwh,
-        power_start_time: '',
-        tap_time: '',
-        tap_temp: last.tap_temp,
-        created_by: last.created_by,
-        remark: `複製自 ${last.melt_no}`,
-        residual_weight: 0,
-      });
-      const lastMaterials = await getMeltMaterials(last.id);
-      for (const m of lastMaterials) {
-        await createMeltMaterial({ melt_id: newRecord.id, raw_material: m.raw_material, charge_weight: m.charge_weight, secondary_weight: m.secondary_weight });
-      }
-      const lastChemistry = await getMeltChemistry(last.id);
-      for (const c of lastChemistry) {
-        await createMeltChemistry({ melt_id: newRecord.id, sample_stage: c.sample_stage, C: c.C, Si: c.Si, Mn: c.Mn, P: c.P, S: c.S, Ni: c.Ni, Cr: c.Cr, Mo: c.Mo, Cu: c.Cu, Fe: c.Fe });
-      }
-      await refreshRecords();
-      toast({ title: `已複製上一爐 ${last.melt_no} 的資料` });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error('[MeltingManagement] CopyLast failed:', err);
-      if (msg.includes('policy') || msg.includes('permission') || msg.includes('row-level security')) {
-        toast({ title: '權限不足，複製失敗', description: '資料已暫存本地，連線恢復後將自動同步', variant: 'destructive' });
-      } else if (msg.includes('timeout') || msg.includes('network') || msg.includes('fetch')) {
-        toast({ title: '連線異常，資料已儲存至本地', description: '連線恢復後將自動同步', variant: 'destructive' });
-      } else {
-        toast({ title: '複製失敗，請稍後再試', variant: 'destructive' });
-      }
-    }
+  const handleCopyLast = () => {
+    const last = [...filteredRecords].sort((a,b) => compareMelts(b,a))[0];
+    if (!last) { toast({ title: '無可複製的紀錄', variant: 'destructive' }); return; }
+    setCopySource(last); setEditingRecord(null); setIsFormOpen(true);
   };
 
   const handleExport = () => {
@@ -461,12 +424,12 @@ export default function MeltingManagement() {
       r.power_kwh, r.total_charge_weight, r.residual_weight || 0, r.specific_energy,
       r.tap_temp, r.created_by, r.remark,
     ]);
-    const csv = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const csv = '\uFEFF' + [headers.map(csvCell).join(','), ...rows.map(r => r.map(csvCell).join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `熔解紀錄_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `熔解紀錄_${localDate()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     toast({ title: 'Excel 匯出完成' });
@@ -553,6 +516,7 @@ export default function MeltingManagement() {
           </Select>
         </div>
 
+        <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-300"><Button variant="secondary" onClick={()=>setShowHistory(true)}>修改／作廢歷程</Button><label>能耗提示上限 kWh/kg <Input className="w-28" type="number" min="0" step="0.01" value={alertLimits.energy} onChange={e=>setAlertLimits({...alertLimits,energy:e.target.value})}/></label><label>當爐殘湯率提示上限 % <Input className="w-28" type="number" min="0" max="100" step="0.1" value={alertLimits.residual} onChange={e=>setAlertLimits({...alertLimits,residual:e.target.value})}/></label><span>未設定上限時只提示缺漏；設定僅用於本次檢視。</span></div>
         <p className="text-xs text-zinc-500">共 {filteredRecords.length} 筆紀錄</p>
 
         {/* Records List */}
@@ -573,15 +537,18 @@ export default function MeltingManagement() {
                 onToggle={() => setExpandedId(expandedId === record.id ? null : record.id)}
                 onEdit={() => { setEditingRecord(record); setIsFormOpen(true); }}
                 onDelete={() => handleDelete(record)}
+                alertLimits={alertLimits}
               />
             ))
           )}
         </div>
 
+        <Dialog open={showHistory} onOpenChange={setShowHistory}><DialogContent className="bg-zinc-900 max-w-5xl max-h-[88vh] overflow-y-auto"><DialogHeader><DialogTitle>熔解追溯</DialogTitle></DialogHeader><MeltHistory /></DialogContent></Dialog>
         {/* Single Page Form Dialog */}
         <MeltFormDialog
           open={isFormOpen}
-          onOpenChange={setIsFormOpen}
+          onOpenChange={value => { setIsFormOpen(value); if (!value) setCopySource(null); }}
+          copySource={copySource}
           editRecord={editingRecord}
           onSaved={() => { refreshRecords(); }}
           onSavedAndNew={() => { refreshRecords(); setEditingRecord(null); }}
@@ -643,23 +610,37 @@ function formatMeltMinutes(minutes: number): string {
 }
 
 // === Record Card (list view) ===
-function MeltRecordCard({ record, expanded, detailVersion, onToggle, onEdit, onDelete }: {
-  record: MeltRecord; expanded: boolean; detailVersion: number; onToggle: () => void; onEdit: () => void; onDelete: () => void;
+function MeltRecordCard({ record, expanded, detailVersion, onToggle, onEdit, onDelete, alertLimits }: {
+  alertLimits:{energy:string;residual:string}; record: MeltRecord; expanded: boolean; detailVersion: number; onToggle: () => void; onEdit: () => void; onDelete: () => void;
 }) {
   const [materials, setMaterials] = useState<MeltMaterial[]>([]);
   const [chemistry, setChemistry] = useState<MeltChemistry[]>([]);
+  const [detailsReady,setDetailsReady]=useState(false);
+  const [detailError,setDetailError]=useState('');
   const [targetRangeData, setTargetRangeData] = useState<Record<string, number> | null>(null);
+  const [pouringData, setPouringData] = useState<MeltPouring[]>([]);
+  const [pouringError, setPouringError] = useState('');
+  const cardSyncTrigger = useSyncTrigger();
+  useEffect(() => {
+    if (!expanded) return;
+    let cancelled = false;
+    setPouringData([]); setPouringError('澆注資料載入中…');
+    readCloudPourings(record.id).then(rows => { if (!cancelled) { setPouringData(rows); setPouringError(''); } }).catch(() => { if (!cancelled) setPouringError('澆注資料讀取失敗，請重新整理。'); });
+    return () => { cancelled = true; };
+  }, [expanded, record.id, detailVersion, cardSyncTrigger]);
   const [cardBatches, setCardBatches] = useState<MoldingBatch[]>([]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [mats, chem] = await Promise.all([getMeltMaterials(record.id), getMeltChemistry(record.id)]);
-      if (!cancelled) { setMaterials(mats); setChemistry(chem); }
+      setDetailsReady(false);setDetailError('');
+      try {const bundle=await readMeltBundle(record.id);
+      if(!cancelled){setMaterials(bundleMaterials(bundle));setChemistry(bundleChemistry(bundle));setDetailsReady(true);}}
+      catch {if(!cancelled)setDetailError('明細未載入，暫不判定異常；請重新讀取。');}
     })();
     return () => { cancelled = true; };
     // detailVersion 於每次儲存後遞增，確保編輯刪除明細後卡片不會再顯示舊資料
-  }, [record.id, detailVersion]);
+  }, [record.id, detailVersion, cardSyncTrigger]);
 
   // 總投料／能耗一律由投料明細即時推導，避免歷史紀錄殘留的舊值與明細小計不一致
   const derivedTotalCharge = materials.reduce(
@@ -669,22 +650,6 @@ function MeltRecordCard({ record, expanded, detailVersion, onToggle, onEdit, onD
     ? Number(((Number(record.power_kwh) || 0) / derivedTotalCharge).toFixed(3))
     : 0;
 
-  // 偵測到卡片值與明細不符時，靜默重算修正資料來源（本機＋雲端）
-  useEffect(() => {
-    if (materials.length === 0) return;
-    const stale = Math.abs((Number(record.total_charge_weight) || 0) - derivedTotalCharge) > 0.001;
-    if (!stale) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        await recalcMeltRecord(record.id);
-      } catch (err) {
-        if (!cancelled) console.warn('[MeltRecordCard] recalc failed:', err);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [record.id, record.total_charge_weight, derivedTotalCharge, materials.length]);
-
   useEffect(() => {
     if (!expanded) { setTargetRangeData(null); return; }
     let cancelled = false;
@@ -693,11 +658,13 @@ function MeltRecordCard({ record, expanded, detailVersion, onToggle, onEdit, onD
       if (!cancelled) { setTargetRangeData(tr); setCardBatches(batches); }
     })();
     return () => { cancelled = true; };
-  }, [expanded, record.id, detailVersion]);
+  }, [expanded, record.id, detailVersion, cardSyncTrigger]);
 
   return (
     <Card className="bg-zinc-800 border-zinc-700" data-testid="melt-card" data-melt-no={record.melt_no}>
       <CardContent className="p-4">
+        {detailError&&<p className="text-xs text-amber-300">{detailError}</p>}
+        {detailsReady&&<div className="flex flex-wrap gap-2 mb-2" aria-label="異常爐次提示">{meltWarnings(record,materials,chemistry,alertLimits).map(w=><span key={w} className="text-xs rounded bg-amber-950 text-amber-200 px-2 py-1">{w}</span>)}</div>}
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
           <div className="flex-1">
             <div className="flex items-center gap-2 mb-2">
@@ -734,7 +701,7 @@ function MeltRecordCard({ record, expanded, detailVersion, onToggle, onEdit, onD
             <Button variant="ghost" size="icon" data-testid="melt-card-edit" onClick={onEdit} className="text-zinc-400 hover:text-amber-400 h-7 w-7">
               <Pencil className="w-3.5 h-3.5" />
             </Button>
-            <Button variant="ghost" size="icon" data-testid="melt-card-delete" onClick={onDelete} className="text-zinc-400 hover:text-red-400 h-7 w-7">
+            <Button variant="ghost" size="icon" aria-label="作廢並保留歷程" title="作廢並保留歷程" data-testid="melt-card-delete" onClick={onDelete} className="text-zinc-400 hover:text-red-400 h-7 w-7">
               <Trash2 className="w-3.5 h-3.5" />
             </Button>
           </div>
@@ -808,14 +775,8 @@ function MeltRecordCard({ record, expanded, detailVersion, onToggle, onEdit, onD
             </div>
             {/* Pouring summary */}
             {(() => {
-              const pouringKey = `melt_pouring_${record.id}`;
-              const savedPouring = localStorage.getItem(pouringKey);
-              if (!savedPouring) return null;
+              if (pouringError) return <p className="text-amber-400 text-xs">{pouringError}</p>;
               try {
-                const pouringData = JSON.parse(savedPouring) as Array<{
-                  batch_id: string; batch_no: string; customer: string; product_name: string;
-                  material: string; quantity: number; estimated_weight: number; estimated_pouring_weight?: number; pouring_weights: number[];
-                }>;
                 if (pouringData.length === 0) return null;
                 const currentBatches = cardBatches;
                 return (
@@ -1522,12 +1483,13 @@ function MaterialSpecManager({ open, onOpenChange, onChanged }: {
 
 // === Single Page Form Dialog (No Tabs) ===
 function MeltFormDialog({
-  open, onOpenChange, editRecord, onSaved, onSavedAndNew, existingMaterials, materialSpecs,
+  open, onOpenChange, editRecord, copySource, onSaved, onSavedAndNew, existingMaterials, materialSpecs,
   materialOptionNames, onCreateMaterialOption, onDeleteMaterialOption, onRequestAddSpec,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editRecord: MeltRecord | null;
+  copySource: MeltRecord | null;
   onSaved: () => void;
   onSavedAndNew: () => void;
   existingMaterials: string[];
@@ -1543,7 +1505,7 @@ function MeltFormDialog({
   // Basic info form
   const [form, setForm] = useState({
     melt_no: '',
-    melt_date: new Date().toISOString().slice(0, 10),
+    melt_date: localDate(),
     material_grade: '',
     furnace_no: '',
     power_kwh: 0,
@@ -1561,11 +1523,15 @@ function MeltFormDialog({
   const [heatInput, setHeatInput] = useState('');
   const [heatChanged, setHeatChanged] = useState(false);
   const [saving, setSaving] = useState(false);
+  const unsaved=useUnsavedChanges(open);
+  const markMeltDirty=unsaved.markDirty;
+  useEffect(()=>{if(open&&copySource)markMeltDirty();},[open,copySource,markMeltDirty]);
+  const requestClose=async(next:boolean)=>{if(saving)return;if(next||await unsaved.confirmLeave()){unsaved.clearDirty();onOpenChange(next);}};
   const [draftId, setDraftId] = useState<string>(() => crypto.randomUUID());
   useEffect(() => {
     if (!open) return;
     setDraftId(editRecord?.id || crypto.randomUUID());
-    setBody(editRecord ? furnaceBody(editRecord) || 1 : 1);
+    setBody(editRecord ? furnaceFromNumber(editRecord.furnace_no) || 1 : 1);
     setRebuild(Boolean(editRecord?.rebuild));
     setHeatInput(editRecord?.heat_sequence ? String(editRecord.heat_sequence) : '');
     setHeatChanged(false);
@@ -1575,7 +1541,7 @@ function MeltFormDialog({
       if (active) { setSequenceRecords(rows); setSequenceError(''); }
     }).catch(error => { if (active) setSequenceError(error.message); });
     return () => { active = false; };
-  }, [open, editRecord]);
+  }, [open, editRecord, copySource]);
 
   const sequencePreview = useMemo(() => {
     const base = form.melt_no.trim() || `ML-${form.melt_date.replace(/-/g, '')}-${form.furnace_no || 'NA'}`;
@@ -1634,9 +1600,11 @@ function MeltFormDialog({
     setTargetRange(applied);
   };
 
-  const handleMaterialGradeChange = (value: string) => {
+  const handleMaterialGradeChange = async(value: string) => {
+    unsaved.markDirty();
     if (value === ADD_SPEC_OPTION) {
-      onOpenChange(false);
+      if(!await unsaved.confirmLeave()) return;
+      unsaved.clearDirty();onOpenChange(false);
       onRequestAddSpec();
       return;
     }
@@ -1663,17 +1631,11 @@ function MeltFormDialog({
   const [allBatches, setAllBatches] = useState<MoldingBatch[]>([]);
   const [allWorkOrders, setAllWorkOrders] = useState<WorkOrder[]>([]);
   const [pouringBatchSearch, setPouringBatchSearch] = useState('');
-  const [selectedPouringBatches, setSelectedPouringBatches] = useState<Array<{
-    batch_id: string;
-    batch_no: string;
-    customer: string;
-    product_name: string;
-    material: string;
-    quantity: number;
-    estimated_weight: number;
-    estimated_pouring_weight: number;
-    pouring_weights: number[];
-  }>>([]);
+  const [selectedPouringBatches, setSelectedPouringBatches] = useState<PouringDraft[]>([]);
+  const [meltSnapshot, setMeltSnapshot] = useState<MeltBundle | null>(null);
+  const [pouringSnapshot, setPouringSnapshot] = useState<MeltPouring[] | null>(null);
+  const [pouringLoadError, setPouringLoadError] = useState('');
+  const [legacyPouringNotice, setLegacyPouringNotice] = useState(false);
 
   // Load data when dialog opens
   useEffect(() => {
@@ -1698,21 +1660,21 @@ function MeltFormDialog({
           remark: editRecord.remark,
         });
         setResidualWeight(editRecord.residual_weight ? String(editRecord.residual_weight) : '');
-        // Load pouring data
-        const pouringKey = `melt_pouring_${editRecord.id}`;
-        const savedPouring = localStorage.getItem(pouringKey);
-        if (savedPouring) {
-          try { setSelectedPouringBatches(JSON.parse(savedPouring)); } catch { setSelectedPouringBatches([]); }
-        } else {
-          setSelectedPouringBatches([]);
-        }
+        setPouringSnapshot(null);
+        setSelectedPouringBatches([]);
+        setPouringLoadError('');
+        setLegacyPouringNotice(localStorage.getItem(`melt_pouring_${editRecord.id}`) !== null || localStorage.getItem(`foundry_pouring_draft_${editRecord.id}`) !== null);
         try {
-          const [mats, chem, savedRange] = await Promise.all([
-            getMeltMaterials(editRecord.id),
-            getMeltChemistry(editRecord.id),
-            getMeltTargetRange(editRecord.id),
-          ]);
+          const [bundle, legacyRange] = await Promise.all([readMeltBundle(editRecord.id), getMeltTargetRange(editRecord.id)]);
           if (cancelled) return;
+          const mats = bundleMaterials(bundle), chem = bundleChemistry(bundle);
+          const savedRange = bundle.target_range ?? legacyRange;
+          const cloudPourings = bundle.pourings;
+          setMeltSnapshot(bundle);
+          setForm(previous => Object.fromEntries(Object.keys(previous).map(key => [key, bundle.record[key] ?? previous[key]])) as typeof previous);
+          setResidualWeight(bundle.record.residual_weight ? String(bundle.record.residual_weight) : '');
+          setPouringSnapshot(cloudPourings);
+          setSelectedPouringBatches(cloudPourings.map(row => ({...row, pouring_weights: [...row.pouring_weights]})));
           setMaterials(mats.map(m => ({ id: m.id, raw_material: m.raw_material, charge_weight: m.charge_weight, secondary_weight: m.secondary_weight })));
           const loadedChemRows: Record<'IN_FURNACE' | 'AFTER_FURNACE', Record<string, number>> = {
             IN_FURNACE: { C: 0, Si: 0, Mn: 0, P: 0, S: 0, Ni: 0, Cr: 0, Mo: 0, Cu: 0 },
@@ -1741,11 +1703,25 @@ function MeltFormDialog({
           });
           setTargetRange(loadedTarget);
           setChemRows(loadedChemRows);
+        } catch {
+          if (!cancelled) setPouringLoadError('明細讀取失敗，請關閉後重新開啟；尚未允許儲存。');
         } finally {
           if (!cancelled) setLoadingRecord(false);
         }
       } else {
         resetFormState();
+        if (copySource) {
+          setLoadingRecord(true);
+          try {
+            const bundle = await readMeltBundle(copySource.id);
+            if (cancelled) return;
+            setBody(1);
+            setForm(previous => ({ ...previous, material_grade: String(bundle.record.material_grade || ''), remark: `配方複製自 ${copySource.melt_no}（請確認本爐投料）` }));
+            setMaterials(bundleMaterials(bundle).map(m => ({ id: crypto.randomUUID(), raw_material: m.raw_material, charge_weight: m.charge_weight, secondary_weight: m.secondary_weight })));
+            setTargetRange(bundle.target_range ?? await getMeltTargetRange(copySource.id) ?? {});
+          } catch { if (!cancelled) setPouringLoadError('複製來源讀取失敗，請關閉後重試。'); }
+          finally { if (!cancelled) setLoadingRecord(false); }
+        }
       }
       setTimeError('');
       // 輔助資料（預設配比／造模批次／工單）與主表單無關，平行載入避免拖慢回填
@@ -1756,12 +1732,14 @@ function MeltFormDialog({
       setAllWorkOrders(orders);
     })();
     return () => { cancelled = true; };
-  }, [open, editRecord]);
+  }, [open, editRecord, copySource]);
 
   const resetFormState = () => {
+    setMeltSnapshot(null);
+    setPouringSnapshot([]); setPouringLoadError(''); setLegacyPouringNotice(false);
     setForm({
       melt_no: '',
-      melt_date: new Date().toISOString().slice(0, 10),
+      melt_date: localDate(),
       material_grade: '',
       furnace_no: '',
       power_kwh: 0,
@@ -1796,7 +1774,7 @@ function MeltFormDialog({
     if (!startTime || !tapTime) { setTimeError(''); return true; }
     const start = new Date(`2000-01-01T${startTime}`).getTime();
     const end = new Date(`2000-01-01T${tapTime}`).getTime();
-    if (end <= start) { setTimeError('出湯時間不可早於或等於開始送電時間'); return false; }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end === start) { setTimeError('請填寫有效且不同的開始與出湯時間'); return false; }
     setTimeError('');
     return true;
   };
@@ -1813,8 +1791,7 @@ function MeltFormDialog({
   const meltMinutes = calcMeltMinutes();
   const totalChargeWeight = materials.reduce((s, m) => s + m.charge_weight + m.secondary_weight, 0);
   const specificEnergy = totalChargeWeight > 0 ? Math.round((form.power_kwh / totalChargeWeight) * 1000) / 1000 : 0;
-  // 總出湯重量：彙總「澆注紀錄」各選取批次的實際澆注重量，供殘湯率即時試算
-  const totalPouringWeight = selectedPouringBatches.reduce((s, sp) => s + sp.pouring_weights.reduce((a, w) => a + w, 0), 0);
+
 
   const calcFe = (row: Record<string, number>): number => {
     const sum = (row.C || 0) + (row.Si || 0) + (row.Mn || 0) + (row.P || 0) + (row.S || 0) + (row.Ni || 0) + (row.Cr || 0) + (row.Mo || 0) + (row.Cu || 0);
@@ -1878,6 +1855,7 @@ function MeltFormDialog({
   // Save
   const handleSave = async (andNew: boolean) => {
     if (saving) return;
+    if (pouringSnapshot === null || pouringLoadError) { toast({title: '澆注資料尚未確認，請重新開啟表單', variant: 'destructive'}); return; }
     if (sequenceError || sequencePreview.invalid || (heatChanged && heatInput && !Number.isInteger(Number(heatInput)))) {
       toast({ title: '無法儲存爐次校正', description: sequenceError || '爐次必須是正整數；築爐週期必須從001連續累計。', variant: 'destructive' });
       return;
@@ -1890,6 +1868,9 @@ function MeltFormDialog({
       toast({ title: '請填寫材質與爐號', variant: 'destructive' });
       return;
     }
+    const validation = validateMeltInput({...form,residual_weight:Number(residualWeight)},body,materials,chemRows,targetRange);
+    if(validation.errors.length) {toast({title:'請修正輸入資料',description:validation.errors.join('；'),variant:'destructive'});return;}
+    if(validation.warnings.length && !window.confirm(validation.warnings.join('\n')+'\n請確認資料正確。仍要儲存嗎？')) return;
     const trimmedMeltNo = form.melt_no.trim();
     if (isEdit && !trimmedMeltNo) {
       toast({ title: '熔解編號不可空白', variant: 'destructive' });
@@ -1899,17 +1880,8 @@ function MeltFormDialog({
       toast({ title: '熔解編號長度不可超過 40 字', variant: 'destructive' });
       return;
     }
-    // 檢查熔解編號是否與其他紀錄重複
-    if (trimmedMeltNo) {
-      const allRecords = await getMeltRecords();
-      const duplicated = allRecords.some(r => r.melt_no === trimmedMeltNo && r.id !== editRecord?.id);
-      if (duplicated) {
-        toast({ title: `熔解編號「${trimmedMeltNo}」已存在，請改用其他編號`, variant: 'destructive' });
-        return;
-      }
-    }
     if (form.power_start_time && form.tap_time && !validateTime(form.power_start_time, form.tap_time)) {
-      toast({ title: '出湯時間不可早於開始送電時間', variant: 'destructive' });
+      toast({ title: '請確認開始送電與出湯時間有效且不同', variant: 'destructive' });
       return;
     }
     // 自動修正重複原料：儲存前最後防線，同名原料自動合併為一筆並累加重量
@@ -1926,80 +1898,37 @@ function MeltFormDialog({
     // 編輯交易鎖：整個「更新父紀錄 → 逐一刪除舊明細 → 重建新明細 → 重算」流程期間，
     // 暫停 melt_records／melt_materials／melt_chemistry 的背景整表同步，
     // 避免過期快照把剛刪除的列寫回雲端（復活）或以中間狀態蓋掉最終重算的衍生欄位。
-    const editTxTables = ['melt_records', 'melt_materials', 'melt_chemistry'] as const;
+    const editTxTables = ['melt_records', 'melt_materials', 'melt_chemistry', 'melt_pourings'] as const;
+    let editTxStarted = false;
     try {
       setSaving(true);
+      preparePourings(draftId, selectedPouringBatches);
       await beginEditTransaction([...editTxTables]);
-      const saved = await saveSequenceRecord({
-        ...form, id: draftId, melt_no: sequencePreview.current.melt_no,
-        melt_minutes: meltMinutes, residual_weight: Number(residualWeight) || 0,
-      }, body, rebuild, sequencePreview.current.heat_anchor ?? null);
-      const recordId = saved.id;
-      if (isEdit && editRecord) {
-        const oldMats = await getMeltMaterials(recordId);
-        for (const m of oldMats) { await deleteMeltMaterial(m.id); }
-        const oldChem = await getMeltChemistry(recordId);
-        for (const c of oldChem) { await deleteMeltChemistry(c.id); }
+      editTxStarted = true;
+      const chemistryToSave: Omit<MeltChemistry, 'id' | 'melt_id'>[] = [];
+      const targetHasData = Object.values(targetRange).some(value => value > 0);
+      const stages = ['TARGET', 'IN_FURNACE', 'AFTER_FURNACE'] as const;
+      for (const stage of stages) {
+        const row = stage === 'TARGET'
+          ? Object.fromEntries(['C','Si','Mn','P','S','Ni','Cr','Mo','Cu'].map(el => [el,targetRange[`${el}_max`] || 0]))
+          : chemRows[stage];
+        if (stage === 'TARGET' ? !targetHasData : !Object.values(row).some(value => value > 0)) continue;
+        chemistryToSave.push({sample_stage:stage,C:row.C||0,Si:row.Si||0,Mn:row.Mn||0,P:row.P||0,S:row.S||0,
+          Ni:row.Ni||0,Cr:row.Cr||0,Mo:row.Mo||0,Cu:row.Cu||0,Fe:autoCalcFe?calcFe(row):0});
       }
-
-      for (const m of materialsToSave) {
-        await createMeltMaterial({ melt_id: recordId, raw_material: m.raw_material, charge_weight: m.charge_weight, secondary_weight: m.secondary_weight });
-      }
-
-      // Save TARGET as range (store max values for compatibility, min/max in separate storage)
-      const targetHasData = Object.values(targetRange).some(v => v > 0);
-      if (targetHasData) {
-        // Store TARGET using max values in the standard fields (for backward compat)
-        const elements = ['C', 'Si', 'Mn', 'P', 'S', 'Ni', 'Cr', 'Mo', 'Cu'] as const;
-        const targetRow: Record<string, number> = {};
-        elements.forEach(el => { targetRow[el] = targetRange[`${el}_max`] || 0; });
-        const fe = autoCalcFe ? calcFe(targetRow) : 0;
-        await createMeltChemistry({
-          melt_id: recordId,
-          sample_stage: 'TARGET',
-          C: targetRow.C, Si: targetRow.Si, Mn: targetRow.Mn,
-          P: targetRow.P, S: targetRow.S, Ni: targetRow.Ni,
-          Cr: targetRow.Cr, Mo: targetRow.Mo, Cu: targetRow.Cu,
-          Fe: fe,
-        });
-        // Save the full min/max range separately
-        await saveMeltTargetRange(recordId, targetRange);
-      } else {
-        // 目標值全部清空代表不再需要成份紀錄：除了不重建雲端列，
-        // 也必須清掉本機暫存的目標範圍，否則下次開啟會把舊值回填而讓資料復活。
-        await deleteMeltTargetRange(recordId);
-      }
-
-      // Save IN_FURNACE and AFTER_FURNACE
-      const otherStages: Array<'IN_FURNACE' | 'AFTER_FURNACE'> = ['IN_FURNACE', 'AFTER_FURNACE'];
-      for (const stage of otherStages) {
-        const row = chemRows[stage];
-        const hasData = Object.values(row).some(v => v > 0);
-        if (hasData) {
-          const fe = autoCalcFe ? calcFe(row) : 0;
-          await createMeltChemistry({
-            melt_id: recordId,
-            sample_stage: stage,
-            C: row.C || 0, Si: row.Si || 0, Mn: row.Mn || 0,
-            P: row.P || 0, S: row.S || 0, Ni: row.Ni || 0,
-            Cr: row.Cr || 0, Mo: row.Mo || 0, Cu: row.Cu || 0,
-            Fe: fe,
-          });
-        }
-      }
-
-      // Save pouring batches data
-      const pouringKey = `melt_pouring_${recordId}`;
-      if (selectedPouringBatches.length > 0) {
-        localStorage.setItem(pouringKey, JSON.stringify(selectedPouringBatches));
-      } else {
-        localStorage.removeItem(pouringKey);
-      }
-
-      await recalcMeltRecord(recordId);
-      setSequenceRecords(await loadSequenceRecords());
+      const confirmed = await saveMeltBundle({
+        record:{...form,id:draftId,melt_no:sequencePreview.current.melt_no,melt_minutes:meltMinutes,residual_weight:Number(residualWeight)||0},
+        body,rebuild,anchor:sequencePreview.current.heat_anchor??null,expected:meltSnapshot,
+        materials:materialsToSave,chemistry:chemistryToSave,targetRange:targetHasData?targetRange:{},pourings:selectedPouringBatches,
+      });
+      setMeltSnapshot(confirmed);
+      setPouringSnapshot(confirmed.pourings);
+      setSelectedPouringBatches(confirmed.pourings.map(row => ({...row,pouring_weights:[...row.pouring_weights]})));
+      // The RPC response is authoritative. A later refresh failure must not imply
+      // that a committed save failed or invite a duplicate submission.
       toast({ title: isEdit ? '熔解紀錄已更新' : '熔解紀錄已建立' });
 
+      unsaved.clearDirty();
       if (andNew) {
         resetFormState();
         onSavedAndNew();
@@ -2010,30 +1939,18 @@ function MeltFormDialog({
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error('[MeltingManagement] Save failed:', err);
-      if (msg.includes('CLOUD_DELETE_NOT_APPLIED')) {
-        // 舊明細未真的從雲端刪除時必須中止，避免雲端留著舊投料而在下次讀取時復活
-        toast({
-          title: '雲端舊明細刪除未生效，已中止儲存',
-          description: '請確認 Supabase 的 DELETE 權限後重新儲存；本次刪除已排入待同步重試。',
-          variant: 'destructive',
-        });
-      } else if (msg.includes('policy') || msg.includes('permission') || msg.includes('row-level security')) {
-        toast({ title: '權限不足，儲存未完成', description: '爐次校正未排入離線同步；請確認權限後再儲存。', variant: 'destructive' });
-      } else if (msg.includes('timeout') || msg.includes('network') || msg.includes('fetch')) {
-        toast({ title: '連線異常，請重新載入確認儲存結果', description: '爐次校正不採離線儲存，請恢復連線後再試。', variant: 'destructive' });
-      } else {
-        toast({ title: '儲存未完成', description: msg, variant: 'destructive' });
-      }
+      toast({ title: '整筆儲存未完成', description: msg, variant: 'destructive' });
     } finally {
-      // 無論儲存成功或失敗都必須解鎖；解鎖會補一次以上傳當下最新狀態為準的最終同步
-      endEditTransaction([...editTxTables]);
+      // 解鎖但不整表上傳；雲端交易與確認後快取已是權威結果。
+      if (editTxStarted) endEditTransaction([...editTxTables], false);
       setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="bg-zinc-800 border-zinc-700 max-w-3xl max-h-[92vh] overflow-y-auto p-0">
+    <Dialog open={open} onOpenChange={requestClose}>
+      {unsaved.dialog}
+      <DialogContent className="bg-zinc-800 border-zinc-700 max-w-3xl max-h-[92vh] overflow-y-auto p-0" onChangeCapture={unsaved.markDirty} onClickCapture={e=>{const el=(e.target as HTMLElement).closest('button');if(el&&el.textContent?.trim()!=='Close'&&!el.hasAttribute('data-state')&&!el.hasAttribute('data-testid'))unsaved.markDirty();}}>
         <DialogHeader className="p-4 pb-2 border-b border-zinc-700 sticky top-0 bg-zinc-800 z-10">
           <DialogTitle className="text-zinc-100 flex items-center gap-2">
             <Flame className="w-5 h-5 text-orange-400" />
@@ -2042,6 +1959,8 @@ function MeltFormDialog({
         </DialogHeader>
 
         <div className="p-4 space-y-4">
+          {legacyPouringNotice && <p className="text-amber-300">此瀏覽器保留舊澆注資料或未完成草稿，尚未自動匯入；目前顯示雲端紀錄，請先保留備份供核對。</p>}
+          {pouringLoadError && <p role="alert" className="text-red-400">{pouringLoadError}</p>}
           {/* 區塊一：基本資料 */}
           <Card className="bg-zinc-700/20 border-zinc-700">
             <CardHeader className="p-3 pb-2">
@@ -2095,7 +2014,7 @@ function MeltFormDialog({
                 </div>
                 <div>
                   <Label className="text-zinc-400 text-xs">爐號 *</Label>
-                  <Select value={form.furnace_no} onValueChange={v => setForm({ ...form, furnace_no: v })}>
+                  <Select value={form.furnace_no} onValueChange={v => { unsaved.markDirty();setForm({ ...form, furnace_no: v }); setBody(furnaceFromNumber(v)); }}>
                     <SelectTrigger className="bg-zinc-700 border-zinc-600 text-zinc-100 h-8"><SelectValue placeholder="選擇爐號" /></SelectTrigger>
                     <SelectContent className="bg-zinc-700 border-zinc-600">{FURNACE_OPTIONS.map(f => (<SelectItem key={f} value={f} className="text-zinc-100">{f}</SelectItem>))}</SelectContent>
                   </Select>
@@ -2109,7 +2028,7 @@ function MeltFormDialog({
                   <Input type="time" value={form.power_start_time} onChange={e => { setForm({ ...form, power_start_time: e.target.value }); validateTime(e.target.value, form.tap_time); }} className="bg-zinc-700 border-zinc-600 text-zinc-100 h-8" />
                 </div>
                 <div>
-                  <Label className="text-zinc-400 text-xs">出湯時間 * (24小時制)</Label>
+                  <Label className="text-zinc-400 text-xs">出湯時間（早於開始視為隔日） * (24小時制)</Label>
                   <Input type="time" value={form.tap_time} onChange={e => { setForm({ ...form, tap_time: e.target.value }); validateTime(form.power_start_time, e.target.value); }} className="bg-zinc-700 border-zinc-600 text-zinc-100 h-8" />
                 </div>
               </div>
@@ -2117,7 +2036,7 @@ function MeltFormDialog({
                 <legend className="px-1 text-sm text-zinc-200">爐體與累計爐次</legend>
                 <div className="grid grid-cols-2 gap-3">
                   <div><Label htmlFor="furnace-body" className="text-zinc-300">爐體</Label>
-                    <select id="furnace-body" data-testid="furnace-body" value={body} onChange={e => setBody(Number(e.target.value))} className="w-full rounded border border-zinc-600 bg-zinc-700 p-2 text-zinc-100">
+                    <select id="furnace-body" data-testid="furnace-body" value={body} disabled aria-label="爐體（由爐號自動帶入）" className="w-full rounded border border-zinc-600 bg-zinc-700 p-2 text-zinc-100">
                       {[1,2,3].map(n => <option key={n} value={n}>{n} 號爐體</option>)}
                     </select>
                   </div>
@@ -2282,16 +2201,16 @@ function MeltFormDialog({
                       className="bg-zinc-700 border-zinc-600 text-zinc-100 h-7 text-xs mt-1"
                       placeholder="澆注結束後爐內剩餘鐵水，可不填"
                     />
-                    {Number(residualWeight) > 0 && totalPouringWeight > 0 && (
+                    {Number(residualWeight) > 0 && totalChargeWeight > 0 && (
                       <p className="text-xs text-zinc-400 mt-1">
-                        殘湯率: <span className="text-violet-300 font-bold">{((Number(residualWeight) / totalPouringWeight) * 100).toFixed(1)}%</span>
-                        （殘湯 {Number(residualWeight)} kg ÷ 總出湯 {totalPouringWeight} kg × 100%）
+                        殘湯率: <span className="text-violet-300 font-bold">{((Number(residualWeight) / totalChargeWeight) * 100).toFixed(1)}%</span>
+                        （殘湯 {Number(residualWeight)} kg ÷ 當爐投料總重 {totalChargeWeight} kg × 100%）
                       </p>
                     )}
-                    {Number(residualWeight) > 0 && totalPouringWeight <= 0 && (
-                      <p className="text-xs text-zinc-500 mt-1">提示：於下方「澆注紀錄」選取批次並填寫實際澆注重量後，即可試算殘湯率。</p>
+                    {Number(residualWeight) > 0 && totalChargeWeight <= 0 && (
+                      <p className="text-xs text-zinc-500 mt-1">提示：填寫投料重量後，即可試算當爐殘湯率。</p>
                     )}
-                    <p className="text-[11px] text-zinc-500 mt-1">殘湯重量隨熔解紀錄儲存並同步至雲端；殘湯率 = 殘湯重量 ÷ 總出湯重量 × 100%。</p>
+                    <p className="text-[11px] text-zinc-500 mt-1">殘湯重量隨熔解紀錄儲存並同步至雲端；殘湯率 = 當爐殘湯重量 ÷ 當爐投料總重（含前爐殘湯） × 100%。</p>
                   </div>
                 </CardContent>
               </CollapsibleContent>
@@ -2551,14 +2470,14 @@ function MeltFormDialog({
 
         {/* Fixed bottom action bar */}
         <div className="sticky bottom-0 p-4 pt-3 border-t border-zinc-700 bg-zinc-800 flex flex-col sm:flex-row gap-2 justify-end">
-          <Button variant="ghost" data-testid="dlg-cancel" onClick={() => onOpenChange(false)} className="text-zinc-400 hover:text-zinc-200">
+          <Button variant="ghost" data-testid="dlg-cancel" onClick={() => requestClose(false)} className="text-zinc-400 hover:text-zinc-200">
             取消
           </Button>
-          <Button data-testid="dlg-save" onClick={() => handleSave(false)} disabled={!!timeError || loadingRecord || saving || !!sequenceError || sequencePreview.invalid} className="bg-amber-500 hover:bg-amber-600 text-zinc-900 disabled:opacity-50">
+          <Button data-testid="dlg-save" onClick={() => handleSave(false)} disabled={!!timeError || loadingRecord || saving || !!sequenceError || sequencePreview.invalid || pouringSnapshot === null || !!pouringLoadError} className="bg-amber-500 hover:bg-amber-600 text-zinc-900 disabled:opacity-50">
             儲存
           </Button>
           {!isEdit && (
-            <Button onClick={() => handleSave(true)} disabled={!!timeError || loadingRecord || saving || !!sequenceError || sequencePreview.invalid} className="bg-green-600 hover:bg-green-700 text-white disabled:opacity-50">
+            <Button onClick={() => handleSave(true)} disabled={!!timeError || loadingRecord || saving || !!sequenceError || sequencePreview.invalid || pouringSnapshot === null || !!pouringLoadError} className="bg-green-600 hover:bg-green-700 text-white disabled:opacity-50">
               儲存並新增下一爐
             </Button>
           )}
