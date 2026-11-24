@@ -1,0 +1,13 @@
+{
+  "src/lib/residualStatistics.ts": "5d83749876c6ac2b672438cef8912385ead073ac7917541853258a51c1dc6db1",
+  "src/lib/dashboardOverview.ts": "d5993b124128d781d164619bd74d4035d7dfcc52fd471eaaf87bc6dbfebaf86c",
+  "src/lib/dashboardService.ts": "fa8f3d06b8f8cfcadd29b363134e4dffca0b34a23ea9fe5345b1b3bdc19466e7",
+  "src/lib/meltingUtils.ts": "a44d7cf527522a0609fe4cc7400040bc7cdfd9116119c9045640c64aa227ec37",
+  "src/components/melting/ResidualStatistics.tsx": "e54882535d9226af59da3d8f16a3bf77246a32d0fef7ef556aa3ae08a0da3b91",
+  "src/components/melting/InventoryManager.tsx": "41c3bc56a59b1d5ea10945ce139b7b6f3b60545d74d75c7f181f1f515f911c8a",
+  "src/pages/MeltingManagement.tsx": "3108ea8d21149e9500604db616b4a1c922dc0f331e654cfcfb1b8fff7af95f02",
+  "src/pages/Dashboard.tsx": "0eb2522543893b9601be6e7ce88881a258a3818edb1ec550bdd3f53ea709c721",
+  "scripts/verify-dashboard-overview.mjs": "0347d81c279ebf87b636a84ad1252d34b0b24e8247a11d550369261ccf934880",
+  "src/lib/pageAccess.ts": "eafe0c044cff30b076d797f634c8e2fda0d10c548b207d4805e4072c5de0a450",
+  "tsconfig.app.json": "8b130cfd2f2b95a8dce9f9fbd893e326225f5efce9436c307e720d5c197100f0"
+}
