@@ -1,0 +1,10 @@
+{
+  "src/components/melting/EnergyBaseline.tsx": "592ca57e4cd968c9eae0504382267f81373526b648a614e6278cb36f72601a6b",
+  "src/lib/energyComparison.ts": "678bc4fda3022bffc20e6d69ca32d801f0c1c3fad55e8ed67e30468827b15221",
+  "src/lib/meltSequence.ts": "7765b9599edd4fa8004c2f8e7c2f06a24e8176453d7024769a19f644013cb2b7",
+  "src/lib/meltingUtils.ts": "a44d7cf527522a0609fe4cc7400040bc7cdfd9116119c9045640c64aa227ec37",
+  "src/pages/MeltingManagement.tsx": "3108ea8d21149e9500604db616b4a1c922dc0f331e654cfcfb1b8fff7af95f02",
+  "src/lib/pageAccess.ts": "eafe0c044cff30b076d797f634c8e2fda0d10c548b207d4805e4072c5de0a450",
+  "src/components/melting/InventoryAdjustments.tsx": "0bc11df15876a48158375a6f063a12f9f02fc43073dd2a5c85c74b1a9f11297b",
+  "tsconfig.app.json": "8b130cfd2f2b95a8dce9f9fbd893e326225f5efce9436c307e720d5c197100f0"
+}
