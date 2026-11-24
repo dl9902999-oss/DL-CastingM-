@@ -1,0 +1,14 @@
+{
+  "src/lib/inventoryAdjustments.ts": "fac484f5c81aef0d743ee66bb261ff826029cdfd845818977112f5ef795d0e11",
+  "src/components/melting/InventoryAdjustments.tsx": "6405b04f1b45ee37e9ab5753da0d148c638fef21f262978538b02777c776d484",
+  "src/lib/meltOperations.ts": "70dcbdb411a1593e81c08c0fba4bd6b072706b8a0f8c806dcfac3adcc73ed76b",
+  "src/lib/meltBundle.ts": "5c084b85e99589fe4f085dab4725e9354091cbca407bcb3def4fee9234e75e5c",
+  "src/components/melting/MeltHistory.tsx": "3007f975f5ecbbfe2b43e2e9a56745c0164d74b9664f48e66c15b1180556acc9",
+  "src/pages/MeltingManagement.tsx": "3108ea8d21149e9500604db616b4a1c922dc0f331e654cfcfb1b8fff7af95f02",
+  "supabase_inventory_adjustments.sql": "27869abfbc2104e6b0c0c1b342c1743717a1753930cb9713605c30133c419cb6",
+  "supabase_melting_operations.sql": "b521659c9e0f1ef25c758247c5966a830a22aa3c2183c1c552ad3a2933e9c07d",
+  "scripts/verify-melting-operations.mjs": "351bbd2ccfb8573c4fcbf07e7c7a357a0faed93521228f0ebe9bd45e61396668",
+  "src/lib/pageAccess.ts": "eafe0c044cff30b076d797f634c8e2fda0d10c548b207d4805e4072c5de0a450",
+  "src/lib/residualStatistics.ts": "5d83749876c6ac2b672438cef8912385ead073ac7917541853258a51c1dc6db1",
+  "tsconfig.app.json": "8b130cfd2f2b95a8dce9f9fbd893e326225f5efce9436c307e720d5c197100f0"
+}
