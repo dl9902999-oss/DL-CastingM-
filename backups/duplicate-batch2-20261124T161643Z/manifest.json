@@ -1,0 +1,14 @@
+{
+  "src/lib/customerDuplicates.ts": "d6da86d855294afa46f08d7133c9bc5f5ff8aebd5abf83713e138c38e246c6cc",
+  "src/lib/supplierDuplicates.ts": "24691a3c6e9c81f786e5b734a4923c9c3f9f93c68eb8f65eaea4629d82f55ed9",
+  "src/lib/supplierService.ts": "b827bf4f028cfd82ce050f59f423b4d29c2a36f2852f3867084d6f1430344b5f",
+  "src/lib/dataService.ts": "b39c5eb23ca32e3e370e043fc616e7b364c908a1c4e9d94e4fb8f451b3c3bb23",
+  "src/lib/supabaseStore.ts": "914b6e47818be54aa412bb905377e201dddc8e788ccbe579ddea7edf271abf4f",
+  "src/pages/Customers.tsx": "32b9f31c9103064a6947d840e3b0fa5911ef2dbfd3ad1a30869a7708a29ae2ae",
+  "src/pages/Suppliers.tsx": "e009f1a8a3e4ad428cb845e2497fbb0bb63aea467838f7ddafedc9eb6c8b78f6",
+  "src/lib/types.ts": "c46bdb42b477f609b2e7252488ce679c6e675176734ae6662b5ff8ca185324f5",
+  "scripts/verify-customer-duplicates.mjs": "692ed4f2506b57be8966044385cb58792843ca75db99c5a273538cac0bba5229",
+  "scripts/verify-supplier-duplicates.mjs": "364efb504c74bb82a6c633d89a394520043458e1c4f967426a0b602026673aa2",
+  "src/lib/pageAccess.ts": "eafe0c044cff30b076d797f634c8e2fda0d10c548b207d4805e4072c5de0a450",
+  "tsconfig.app.json": "8b130cfd2f2b95a8dce9f9fbd893e326225f5efce9436c307e720d5c197100f0"
+}
