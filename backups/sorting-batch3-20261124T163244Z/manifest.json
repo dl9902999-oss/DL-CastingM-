@@ -1,0 +1,10 @@
+{
+  "src/lib/workOrderSorting.ts": "cf15d13cc1f364a258b1401c130c0aa72a9cdc91d9693e8c3e76c090695cd138",
+  "src/pages/WorkOrders.tsx": "2a35f29593b046830b564614fd81f9fba6aa0e76ac971ca28e1b4566938d19e0",
+  "src/lib/workOrderNumber.ts": "c497e9bf79f72a06dfb909733d0441b6216469deb0ae0100750462e374d4708e",
+  "src/lib/types.ts": "c46bdb42b477f609b2e7252488ce679c6e675176734ae6662b5ff8ca185324f5",
+  "src/lib/pageAccess.ts": "eafe0c044cff30b076d797f634c8e2fda0d10c548b207d4805e4072c5de0a450",
+  "src/lib/customerDuplicates.ts": "d6da86d855294afa46f08d7133c9bc5f5ff8aebd5abf83713e138c38e246c6cc",
+  "src/lib/supplierDuplicates.ts": "24691a3c6e9c81f786e5b734a4923c9c3f9f93c68eb8f65eaea4629d82f55ed9",
+  "tsconfig.app.json": "8b130cfd2f2b95a8dce9f9fbd893e326225f5efce9436c307e720d5c197100f0"
+}
