@@ -1,0 +1,24 @@
+{
+  "baseline": "71f9e7686baf6e248fced57fe66e2d346877e514",
+  "compared_files": 204,
+  "changes": [
+    {
+      "path": "src/components/melting/InventoryAdjustments.tsx",
+      "status": "modified",
+      "sha256": "0bc11df15876a48158375a6f063a12f9f02fc43073dd2a5c85c74b1a9f11297b",
+      "bytes": 8546,
+      "baseline_sha256": "6405b04f1b45ee37e9ab5753da0d148c638fef21f262978538b02777c776d484",
+      "baseline_bytes": 8461
+    },
+    {
+      "path": "src/lib/pageAccess.ts",
+      "status": "modified",
+      "sha256": "eafe0c044cff30b076d797f634c8e2fda0d10c548b207d4805e4072c5de0a450",
+      "bytes": 1621,
+      "baseline_sha256": "e9ea3c4c0399cb31dfccb3514164069937f4a2b13665ca4c26269245cef0a64c",
+      "baseline_bytes": 1598
+    }
+  ],
+  "baseline_extra_paths": [],
+  "batch7_code_changes": 0
+}

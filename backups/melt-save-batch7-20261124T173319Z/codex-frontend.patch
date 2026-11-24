@@ -1,0 +1,22 @@
+--- a/src/components/melting/InventoryAdjustments.tsx
++++ b/src/components/melting/InventoryAdjustments.tsx
+@@ -51,7 +51,7 @@
+         if(error)throw new Error(error.message.includes('INVENTORY_CONFLICT')?'庫存已被其他人變更，本次尚未儲存。請按重新讀取，確認新差額後再送出。':error.message);
+         if(data?.id!==req.id)throw new Error('雲端未確認成功，請保留輸入內容重試。');
+         countRequest.current=null;unsaved.clearDirty();setActual('');setForm(f=>({...f,quantity_delta:'',reason:''}));
+-        setMessage('盤點調整已儲存至雲端。'); await load(); await onRefresh();
++        setMessage(data.unchanged === true ? '盤點重量與帳面一致，未新增調整紀錄。' : '盤點調整已儲存至雲端。'); await load(); await onRefresh();
+       } catch(err) { setError(err instanceof Error?err.message:'儲存失敗'); }
+       finally {setSaving(false);}
+     }}>
+--- a/src/lib/pageAccess.ts
++++ b/src/lib/pageAccess.ts
+@@ -19,7 +19,7 @@
+ 
+ // Presentation guard only. Database policies must independently enforce access.
+ export function canAccessPage(user: UserProfile | null, path: string): boolean {
+-  if (!user || !Object.hasOwn(pageRoles, path)) return false;
++  if (!user || !Object.prototype.hasOwnProperty.call(pageRoles, path)) return false;
+   if (!['Admin', 'Production', 'QC', 'Warehouse'].includes(user.role)) return false;
+   if (['/user-management', '/sync-verify'].includes(path) && user.role !== 'Admin') return false;
+   // Existing administrators who manage permissions can access this new directory

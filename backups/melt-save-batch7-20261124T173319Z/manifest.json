@@ -1,0 +1,66 @@
+{
+  "src/pages/MeltingManagement.tsx": {
+    "sha256": "3108ea8d21149e9500604db616b4a1c922dc0f331e654cfcfb1b8fff7af95f02",
+    "bytes": 142676
+  },
+  "src/lib/meltBundle.ts": {
+    "sha256": "5c084b85e99589fe4f085dab4725e9354091cbca407bcb3def4fee9234e75e5c",
+    "bytes": 4163
+  },
+  "src/lib/pouringData.ts": {
+    "sha256": "3187f7fa3499d03cc3821d53fb4622f2b36bbedae42a132cee5d71d010442a92",
+    "bytes": 1859
+  },
+  "src/lib/meltValidation.ts": {
+    "sha256": "7ae848b8444bac8654a6a95e15225cf0260a3b00ab20dc7170bea4b7a9870e6f",
+    "bytes": 2564
+  },
+  "src/lib/store.ts": {
+    "sha256": "1e488a169dadcd107779e0a09bf568023dd08845e23050f196f9ec7f08ced8ad",
+    "bytes": 50365
+  },
+  "src/lib/pendingSyncGuard.ts": {
+    "sha256": "ef325694066b5977280232ee0be3aeb6e1edfb0458d33c5bb78001fa3697d9d8",
+    "bytes": 9362
+  },
+  "src/lib/realtimeSync.ts": {
+    "sha256": "2c32310bdd3cfb7669e4d55dd62c88d83a29e4990d686f309bf7ccc5fd50b6e1",
+    "bytes": 21810
+  },
+  "src/lib/supabaseStore.ts": {
+    "sha256": "914b6e47818be54aa412bb905377e201dddc8e788ccbe579ddea7edf271abf4f",
+    "bytes": 79966
+  },
+  "src/lib/pageAccess.ts": {
+    "sha256": "eafe0c044cff30b076d797f634c8e2fda0d10c548b207d4805e4072c5de0a450",
+    "bytes": 1621
+  },
+  "src/components/melting/InventoryAdjustments.tsx": {
+    "sha256": "0bc11df15876a48158375a6f063a12f9f02fc43073dd2a5c85c74b1a9f11297b",
+    "bytes": 8546
+  },
+  "supabase_melt_atomic.sql": {
+    "sha256": "8ab1a8b4b0edc242e241a0d4f42946f97178b6d97ea4170d51152c7ae182285a",
+    "bytes": 7787
+  },
+  "tsconfig.app.json": {
+    "sha256": "8b130cfd2f2b95a8dce9f9fbd893e326225f5efce9436c307e720d5c197100f0",
+    "bytes": 723
+  },
+  "scripts/verify-melt-atomic.mjs": {
+    "sha256": "2c190144936ec4043f83b47d200693ad0c26b9fe72e3191e3a2ba8868282ac79",
+    "bytes": 3684
+  },
+  "scripts/verify-melting-safety.mjs": {
+    "sha256": "1581381bcd57540c7cf801762686034d4c0f26eed420a97204a364874fcd1ec4",
+    "bytes": 3341
+  },
+  "scripts/verify-melting-review.mjs": {
+    "sha256": "78b2b3ff3d41e753eee67f4a8465fa92c038050c1a7199f481a55ebd54c21da6",
+    "bytes": 2589
+  },
+  "scripts/verify-sync-lifetime.mjs": {
+    "sha256": "98b5d19c01a15cd371cc6d583972d419638caa8ed517dd0b98278c3b42c1f00f",
+    "bytes": 2260
+  }
+}
