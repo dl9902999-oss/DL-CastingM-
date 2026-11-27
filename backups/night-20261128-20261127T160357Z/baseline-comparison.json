@@ -1,0 +1,17 @@
+{
+  "commit": "2c6550309735286a9eb6decadecc53b7e130b506",
+  "changes": [
+    {
+      "path": "pnpm-lock.yaml",
+      "status": "added"
+    },
+    {
+      "path": "public/assets/foundry-bg.jpg",
+      "status": "modified"
+    },
+    {
+      "path": "public/favicon.svg",
+      "status": "modified"
+    }
+  ]
+}
