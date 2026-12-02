@@ -1,0 +1,73 @@
+--- a/src/pages/Shipment.tsx
++++ b/src/pages/Shipment.tsx
+@@ -84,6 +84,20 @@
+     }
+   };
+ 
++  const refreshAfterWrite = async (successTitle: string) => {
++    try {
++      await loadData();
++    } catch (err: unknown) {
++      console.error('[Shipment] refresh after write failed:', err);
++      toast({
++        title: `${successTitle}，但清單未更新`,
++        description: '操作已完成，請勿重複送出；請重新整理頁面確認最新清單。',
++      });
++      return;
++    }
++    toast({ title: successTitle });
++  };
++
+   const handleSubmit = async () => {
+     if (mutationInFlight.current) return;
+     if (!form.work_order_id || form.quantity <= 0 || !form.ship_date) {
+@@ -98,6 +112,7 @@
+     mutationInFlight.current = true;
+     setSubmitting(true);
+     try {
++      const successTitle = editingId ? '出貨單已更新' : '出貨單已建立';
+       if (editingId) {
+         // 編輯既有出貨單：出貨單號與建立時間保持不變
+         await dsUpdateShipmentOrder(editingId, {
+@@ -109,7 +124,6 @@
+           ship_date: form.ship_date,
+           status: form.status,
+         });
+-        toast({ title: '出貨單已更新' });
+       } else {
+         await dsCreateShipmentOrder({
+           work_order_item_id: item.id,
+@@ -119,12 +133,11 @@
+           quantity: form.quantity,
+           ship_date: form.ship_date,
+         });
+-        toast({ title: '出貨單已建立' });
+       }
+-      await loadData();
+       setIsDialogOpen(false);
+       setEditingId(null);
+       setForm({ work_order_id: '', work_order_item_id: '', quantity: 0, ship_date: '', status: 'Pending' });
++      await refreshAfterWrite(successTitle);
+     } catch (err: unknown) {
+       handleError(err, editingId ? '更新失敗，請稍後再試' : '建立失敗，請稍後再試');
+     } finally {
+@@ -139,8 +152,7 @@
+     setSubmitting(true);
+     try {
+       await dsUpdateShipmentOrder(id, { status: 'Shipped' });
+-      await loadData();
+-      toast({ title: '已標記為已出貨' });
++      await refreshAfterWrite('已標記為已出貨');
+     } catch (err: unknown) {
+       handleError(err, '更新失敗，請稍後再試');
+     } finally {
+@@ -155,8 +167,7 @@
+     setSubmitting(true);
+     try {
+       await dsDeleteShipmentOrder(id);
+-      await loadData();
+-      toast({ title: '出貨單已刪除' });
++      await refreshAfterWrite('出貨單已刪除');
+     } catch (err: unknown) {
+       handleError(err, '刪除失敗，請稍後再試');
+     } finally {

@@ -1,0 +1,871 @@
+--- a/QUALITY_WORKFLOW_HANDOFF.md
++++ b/QUALITY_WORKFLOW_HANDOFF.md
+@@ -0,0 +1,37 @@
++# 品質檢驗／委外流程交接
++
++## 交付狀態
++前端與待審核 SQL 已完成程式接線；**尚未啟用正式業務流程**。沒有執行任何資料庫 SQL、migration、授權、部署或 remote push。
++
++未取得資料庫變更授權，因此沒有自動新增 RLS 政策或給予存取權限。新的流程在缺少 RPC／權限時會提示尚未啟用，並停用提交；不使用假資料、不降級為本機成功或背景同步。
++
++## 功能與契約
++- 品質檢驗預設顯示工作流程；待檢驗分為「已澆注」與「委外製程」。
++- 已澆注來源為已保存的 melt_pourings，依造模批次彙總選取數量；不要求逐件澆注重量大於零。
++- 開始檢驗建立工作；填寫完成後建立既有 quality_inspections 明細並移入完成待核可。
++- 合格／條件放行且有合格數量時，可核可轉入庫、出貨或委外加工／熱處理。每筆工作以整筆合格數量選擇一個去向。
++- 委外製造直接選取工單品項，無需造模批次；目前回廠採整筆登記。所有委外回廠都需再次進入待檢驗。
++- 舊檢驗紀錄保留；已有歷史鑄件檢驗的批次不自動重建新待檢工作，避免重複檢驗。新流程明細使用 QWF- 前綴並禁止透過舊入口編輯／刪除／重複放行。
++- 新頁面路由 /outsourcing，導覽位於品質檢驗後。明確設定頁面權限的既有帳號不自動擴權；由管理員依既有權限流程配置。
++
++## 資料庫審核門檻
++待審核檔：supabase_quality_workflow.sql；不得直接套用正式環境。
++
++1. 先對照實際 schema，包括 quality_inspections 的 type 約束名稱、melt_pourings.batch_id 類型、工單品項及既有觸發器。
++2. SQL 新增 quality_workflow_jobs、outsource_orders、quality_workflow_requests；函式均 SECURITY INVOKER，新表開啟 RLS 並預設撤銷客戶端權限。需要審核者按真實登入架構補齊 GRANT/RLS；本專案現有前端登入不能代替資料庫授權。
++3. 在隔離 PostgreSQL/Supabase 執行交易、回滾、重試、並行及權限測試。本輪環境沒有 PostgreSQL 執行器，SQL只有靜態契約檢查，**不是已通過資料庫執行測試的 migration**。
++4. 確認舊路徑對新流程資料的寫入與核可限制，尤其 legacy 整表同步、檢驗明細修改、核可產單和跨裝置狀態競態；不得以頁面按鈕停用取代資料庫約束。
++5. 委外製造建立時檢查既有造模與委外總量。仍須審核後續從舊造模入口新增／修改，以及工單減量／刪品項的雙向約束，避免不同入口重新占用同一數量。
++6. 沒有造模批次的委外製造成品可產生 batch_id 為 null 的入庫紀錄；既有入庫頁會顯示來源單號，但舊入庫編輯表單要求造模批次。此相容限制須於上線審核確認，不應偽造造模批次。
++7. 此版本按造模批次建立一次待檢工作。開始檢驗後如又增加同批次澆注選取，新增數量不會自動成為第二筆工作；上線前須確認現場批次是否會分次增量送檢。
++8. read_quality_workflow 採整份快照，尚未做大量正式資料性能測試；本輪沒有變更既有 realtime 訂閱，可透過重新讀取取得最新狀態。
++
++## 驗證結果
++- node scripts/verify-quality-workflow.mjs 通過：原始服務五類命令、雙來源去重、缺少支援拒絕、hook同ID重試／延遲連點／刷新失敗分離、頁面權限。
++- npx tsc -p tsconfig.app.json --noEmit、pnpm run lint、pnpm run build 通過。
++- 保留 Browserslist 過期與 bundle 大小警告。
++- 僅檢查可見登入頁，未登入、未操作正式資料；沒有驗證登入後版面或端到端資料庫流程。
++
++## 備份
++/workspace/backups/quality-outsourcing-20261202T032324Z/before-change.tar.gz
++206檔逐檔讀回驗證通過；原出貨頁刷新失敗修正與既有鎖檔／圖片保留。
+--- a/scripts/verify-quality-workflow.mjs
++++ b/scripts/verify-quality-workflow.mjs
+@@ -0,0 +1,52 @@
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import vm from 'node:vm';
++import ts from 'typescript';
++const compile = file => ts.transpileModule(readFileSync(file,'utf8'), { compilerOptions: { module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020 } }).outputText;
++const load = (file,deps,globals={}) => {
++ const context=vm.createContext({exports:{},Error,console,...globals,require:name=>{assert.ok(Object.hasOwn(deps,name),`禁止依賴 ${name}`);return deps[name];}});
++ vm.runInContext(compile(file),context);return context.exports;
++};
++let response, calls=[];
++const service=load('src/lib/qualityWorkflow.ts',{'./supabase':{supabase:{rpc:async(name,args)=>{calls.push({name,args});return response;}}}});
++const empty={sources:[],jobs:[],outsourcing:[],orders:[]};
++response={data:empty,error:null};assert.equal((await service.readQualityWorkflow()).jobs.length,0);
++response={data:null,error:{code:'PGRST202',message:'schema cache'}};
++await assert.rejects(service.readQualityWorkflow,/尚未啟用/);
++response={data:{jobs:[]},error:null};await assert.rejects(service.readQualityWorkflow,/不完整/);
++response={data:{id:'confirmed'},error:null};
++for(const command of [{action:'start',source_kind:'CASTING',source_id:'batch'},{action:'complete',job_id:'j',inspection:{}},{action:'release',job_id:'j',destination:'SHIPMENT'},{action:'manufacture',work_order_id:'w',work_order_item_id:'i',quantity:2,supplier:'廠商'},{action:'return',outsource_id:'o'}]){
++ assert.equal((await service.runQualityCommand(command,'request')).id,'confirmed');assert.equal(calls.at(-1).args.p_request_id,'request');assert.equal(calls.at(-1).args.p_command,command);
++}
++response={data:null,error:{message:'數量超限'}};await assert.rejects(()=>service.runQualityCommand({},'r'),/數量超限/);
++response={data:{},error:null};await assert.rejects(()=>service.runQualityCommand({},'r'),/未確認成功/);
++const sources=[{source_kind:'CASTING',source_id:'1'},{source_kind:'OUTSOURCE',source_id:'1'},{source_kind:'OUTSOURCE',source_id:'2'}];
++assert.equal(service.pendingQualitySources({...empty,sources,jobs:[{source_kind:'CASTING',source_id:'1'}]}).length,2);
++assert.equal(service.pendingQualitySources({...empty,sources,jobs:sources}).length,0);
++
++// 原始hook以隔離React狀態容器執行；沒有載入真Supabase、fetch或瀏覽器。
++let slots=[],cursor=0,effects=[],messages=[],requests=[],readFails=false,writeFails=false,deferred=null,uuid=0;
++const react={useState:initial=>{const i=cursor++;if(!(i in slots))slots[i]=initial;return[slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];},useRef:initial=>{const i=cursor++;if(!(i in slots))slots[i]={current:initial};return slots[i];},useCallback:fn=>fn,useEffect:fn=>effects.push(fn)};
++const hooks=load('src/hooks/useQualityWorkflow.ts',{'react':react,'@/hooks/use-toast':{toast:m=>messages.push(m)},'@/lib/qualityWorkflow':{
++ readQualityWorkflow:async()=>{if(readFails)throw Error('mock清單讀取失敗');return empty;},
++ runQualityCommand:async(command,id)=>{requests.push({command,id});if(deferred)await deferred;if(writeFails)throw Error('mock寫入失敗');return{id:'ok'};}
++}},{crypto:{randomUUID:()=>`request-${++uuid}`}});
++const render=()=>{cursor=0;effects=[];return hooks.useQualityWorkflow();};
++let h=render();effects[0]();await new Promise(r=>setImmediate(r));h=render();assert.equal(h.loading,false);
++const command={action:'return',outsource_id:'o'};
++writeFails=true;assert.equal(await h.execute(command,'完成'),false);const failedId=requests.at(-1).id;
++h=render();writeFails=false;assert.equal(await h.execute(command,'完成'),true);assert.equal(requests.at(-1).id,failedId);assert.equal(messages.at(-1).title,'完成');
++h=render();let release;deferred=new Promise(r=>release=r);const first=h.execute(command,'完成');const count=requests.length;assert.equal(await h.execute(command,'完成'),false);assert.equal(requests.length,count);release();await first;deferred=null;
++h=render();readFails=true;let cleared=false;assert.equal(await h.execute(command,'已回廠',()=>{cleared=true;}),true);assert.equal(cleared,true);assert.equal(messages.at(-1).title,'已回廠，但清單未更新');
++h=render();const before=requests.length;assert.equal(await h.execute(command,'完成'),false);assert.equal(requests.length,before);
++readFails=false;await h.reload();h=render();assert.equal(h.error,'');
++writeFails=true;await h.execute(command,'完成');h=render();const pending=requests.length;await h.execute({action:'return',outsource_id:'other'},'完成');assert.equal(requests.length,pending);
++const access=load('src/lib/pageAccess.ts',{});
++assert.equal(access.canAccessPage({role:'QC'},'/outsourcing'),true);
++assert.equal(access.canAccessPage({role:'Warehouse'},'/outsourcing'),false);
++assert.equal(access.canAccessPage({role:'Admin',permissions:[]},'/outsourcing'),false);
++assert.equal(access.canAccessPage({role:'Production',permissions:['/outsourcing']},'/outsourcing'),true);
++const sql=readFileSync('supabase_quality_workflow.sql','utf8');
++for(const marker of ["UNIQUE(source_kind,source_id)","SECURITY INVOKER","ENABLE ROW LEVEL SECURITY","previous.command IS DISTINCT FROM p_command","job.stage<>required_stage","status='RETURNED'","public.melt_pourings","'MANUFACTURING'","source_job_id uuid UNIQUE"]){assert.ok(sql.includes(marker),marker);}
++assert.ok(!sql.includes('USING (true)'));assert.ok(!sql.includes('SECURITY DEFINER'));
++console.log('通過：原始服務五類操作契約、雙來源去重、缺少migration阻擋、hook失敗重試同ID／延遲連點／成功刷新失敗／來源權限回歸。SQL僅靜態契約檢查，未執行資料庫交易。');
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -11,6 +11,7 @@
+ import WorkOrders from '@/pages/WorkOrders';
+ import Molding from '@/pages/Molding';
+ import MeltingManagement from '@/pages/MeltingManagement';
++import Outsourcing from '@/pages/Outsourcing';
+ import Quality from '@/pages/Quality';
+ import WarehousePage from '@/pages/WarehousePage';
+ import Shipment from '@/pages/Shipment';
+@@ -47,6 +48,7 @@
+     <Route path="/work-orders" element={<ProtectedRoute><WorkOrders /></ProtectedRoute>} />
+     <Route path="/molding" element={<ProtectedRoute><Molding /></ProtectedRoute>} />
+     <Route path="/melting-management" element={<ProtectedRoute><MeltingManagement /></ProtectedRoute>} />
++    <Route path="/outsourcing" element={<ProtectedRoute><Outsourcing /></ProtectedRoute>} />
+     <Route path="/quality" element={<ProtectedRoute><Quality /></ProtectedRoute>} />
+     <Route path="/warehouse" element={<ProtectedRoute><WarehousePage /></ProtectedRoute>} />
+     <Route path="/shipment" element={<ProtectedRoute><Shipment /></ProtectedRoute>} />
+--- a/src/components/QualityWorkflowBoard.tsx
++++ b/src/components/QualityWorkflowBoard.tsx
+@@ -0,0 +1,79 @@
++import { useState } from 'react';
++import { Button } from '@/components/ui/button';
++import { Input } from '@/components/ui/input';
++import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
++import { ClipboardCheck, Flame, Factory, RefreshCw, ArrowRight } from 'lucide-react';
++import type { QualityWorkflowController } from '@/hooks/useQualityWorkflow';
++import { pendingQualitySources, type QualityJob, type QualitySource, type OutsourceKind } from '@/lib/qualityWorkflow';
++
++export function WorkflowStatus({ workflow }: { workflow: QualityWorkflowController }) {
++  return <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-700 bg-zinc-800 p-3">
++    <p role={workflow.error ? 'alert' : 'status'} className={workflow.error ? 'text-sm text-amber-300' : 'text-sm text-zinc-400'}>
++      {workflow.error || (workflow.loading ? '正在讀取最新流程…' : '依已保存的熔解選取與委外回廠紀錄更新；操作確認後才移轉清單。')}
++    </p>
++    <Button disabled={workflow.busy || workflow.loading} onClick={() => void workflow.reload()} className="bg-zinc-700 text-white hover:bg-zinc-600"><RefreshCw className="mr-2 h-4 w-4" />重新讀取</Button>
++  </div>;
++}
++
++function SourceInfo({ row }: { row: QualitySource }) {
++  return <div className="min-w-0 flex-1"><p className="font-mono text-sm text-amber-300 break-all">{row.source_no}</p>
++    <p className="mt-2 font-medium text-zinc-100">{row.product_name || '未填品名'} <span className="ml-2 text-sm text-zinc-400">{row.quantity} 件</span></p>
++    <p className="mt-1 text-xs text-zinc-400">{row.order_no} · {row.customer || '未填客戶'} · {row.material || '未填材質'}</p>
++  </div>;
++}
++
++export default function QualityWorkflowBoard({ workflow, onInspect, onCompleted }: {
++  workflow: QualityWorkflowController; onInspect: (job: QualityJob) => void; onCompleted: (job: QualityJob) => void;
++}) {
++  const [tab, setTab] = useState<'pending' | 'progress' | 'completed' | 'released'>('pending');
++  const [approval, setApproval] = useState<QualityJob | null>(null);
++  const [destination, setDestination] = useState<'WAREHOUSE' | 'SHIPMENT' | 'OUTSOURCE'>('WAREHOUSE');
++  const [location, setLocation] = useState('');
++  const [shipDate, setShipDate] = useState('');
++  const [supplier, setSupplier] = useState('');
++  const [kind, setKind] = useState<OutsourceKind>('MACHINING');
++  const snapshot = workflow.snapshot;
++  const pending = snapshot ? pendingQualitySources(snapshot) : [];
++  const jobs = snapshot?.jobs || [];
++  const blocked = workflow.busy || workflow.loading || !!workflow.error || !snapshot;
++  const stages = { progress: 'IN_PROGRESS', completed: 'COMPLETED', released: 'RELEASED' } as const;
++  const openApproval = (job: QualityJob) => { setApproval(job); setDestination('WAREHOUSE'); setLocation(''); setShipDate(''); setSupplier(''); setKind('MACHINING'); };
++  const approve = async () => {
++    if (!approval) return;
++    await workflow.execute({ action: 'release', job_id: approval.id, destination,
++      ...(destination === 'WAREHOUSE' ? { location: location.trim() } : destination === 'SHIPMENT' ? { ship_date: shipDate } : { kind, supplier: supplier.trim() }),
++    }, '核可完成，已建立對應單據', () => setApproval(null));
++  };
++  const approvalValid = destination === 'WAREHOUSE' ? !!location.trim() : destination === 'SHIPMENT' ? !!shipDate : !!supplier.trim();
++  return <section className="space-y-4" aria-label="品質作業流程">
++    <WorkflowStatus workflow={workflow} />
++    <div className="grid grid-cols-2 gap-2 lg:grid-cols-4" role="tablist" aria-label="檢驗階段">
++      {([['pending', '待檢驗', pending.length], ['progress', '檢驗中', jobs.filter(j => j.stage === 'IN_PROGRESS').length], ['completed', '檢驗完成・待核可', jobs.filter(j => j.stage === 'COMPLETED').length], ['released', '已核可', jobs.filter(j => j.stage === 'RELEASED').length]] as const).map(([key, label, count]) =>
++        <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)} className={`rounded-lg border p-4 text-left ${tab === key ? 'border-amber-500 bg-amber-500/10 text-amber-200' : 'border-zinc-700 bg-zinc-800 text-zinc-300'}`}><span className="text-sm">{label}</span><strong className="mt-2 block text-2xl">{snapshot ? count : '—'}</strong></button>)}
++    </div>
++    {tab === 'pending' ? <div className="grid gap-4 xl:grid-cols-2">
++      {(['CASTING', 'OUTSOURCE'] as const).map(source => <section key={source} className="rounded-xl border border-zinc-700 bg-zinc-800/50">
++        <header className="flex items-center gap-2 border-b border-zinc-700 p-4">{source === 'CASTING' ? <Flame className="h-5 w-5 text-orange-400" /> : <Factory className="h-5 w-5 text-blue-400" />}<h2 className="font-semibold text-zinc-100">{source === 'CASTING' ? '已澆注' : '委外製程'}</h2><span className="ml-auto text-sm text-zinc-400">待檢驗</span></header>
++        <div className="divide-y divide-zinc-700">{pending.filter(row => row.source_kind === source).map(row => <article key={row.source_id} className="flex flex-wrap items-center gap-4 p-4"><SourceInfo row={row} /><Button disabled={blocked} onClick={() => void workflow.execute({ action: 'start', source_kind: row.source_kind, source_id: row.source_id }, '已移入檢驗中', () => setTab('progress'))} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">開始檢驗<ArrowRight className="ml-2 h-4 w-4" /></Button></article>)}
++          {!pending.some(row => row.source_kind === source) && <p className="p-8 text-center text-sm text-zinc-400">{snapshot ? '目前沒有待檢驗項目' : '資料尚未載入'}</p>}
++        </div>
++      </section>)}
++    </div> : <div className="space-y-3">{jobs.filter(job => job.stage === stages[tab]).map(job => <article key={job.id} className="flex flex-wrap items-center gap-4 rounded-lg border border-zinc-700 bg-zinc-800 p-4">
++      <SourceInfo row={job} /><span className="text-xs text-zinc-400">{job.source_kind === 'CASTING' ? '已澆注' : '委外回廠'}</span>
++      {job.stage === 'IN_PROGRESS' ? <Button disabled={blocked} onClick={() => onInspect(job)} className="bg-blue-600 text-white hover:bg-blue-500"><ClipboardCheck className="mr-2 h-4 w-4" />填寫並完成檢驗</Button> : <>
++        <span className={job.result === 'FAIL' ? 'text-red-300' : 'text-green-300'}>{job.result === 'PASS' ? '合格' : job.result === 'CONDITIONAL' ? '條件放行' : '不合格'} · {job.pass_quantity} 件</span>
++        <Button disabled={blocked} onClick={() => onCompleted(job)} className="bg-zinc-700 text-white hover:bg-zinc-600">檢驗詳情</Button>
++        {job.stage === 'COMPLETED' && <Button disabled={blocked || job.result === 'FAIL' || job.pass_quantity <= 0} onClick={() => openApproval(job)} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">核可並選擇去向</Button>}
++        {job.stage === 'RELEASED' && <span className="text-sm text-amber-200">已轉{job.destination === 'WAREHOUSE' ? '入庫' : job.destination === 'SHIPMENT' ? '出貨' : '委外'}</span>}
++      </>}
++    </article>)}{!jobs.some(job => job.stage === stages[tab]) && <p className="rounded-lg border border-dashed border-zinc-700 p-10 text-center text-zinc-400">目前沒有此階段項目</p>}</div>}
++    <Dialog open={!!approval} onOpenChange={open => { if (!open && !workflow.busy) setApproval(null); }}><DialogContent className="border-zinc-700 bg-zinc-800 text-zinc-100"><DialogHeader><DialogTitle>核可檢驗並建立單據</DialogTitle></DialogHeader>
++      <p className="text-sm text-zinc-300">{approval?.product_name} · 合格 {approval?.pass_quantity} 件。核可後移出待核可清單，同一筆不會重複產單。</p>
++      <label className="space-y-2 text-sm">去向<select className="block w-full rounded border border-zinc-600 bg-zinc-700 p-2" value={destination} onChange={e => setDestination(e.target.value as typeof destination)}><option value="WAREHOUSE">入庫</option><option value="OUTSOURCE">委外製程</option><option value="SHIPMENT">出貨單（不強制入庫）</option></select></label>
++      {destination === 'WAREHOUSE' && <label className="text-sm">庫位<Input value={location} onChange={e => setLocation(e.target.value)} className="mt-2 border-zinc-600 bg-zinc-700" /></label>}
++      {destination === 'SHIPMENT' && <label className="text-sm">出貨日期<Input type="date" value={shipDate} onChange={e => setShipDate(e.target.value)} className="mt-2 border-zinc-600 bg-zinc-700" /></label>}
++      {destination === 'OUTSOURCE' && <><label className="text-sm">製程<select value={kind} onChange={e => setKind(e.target.value as OutsourceKind)} className="mt-2 block w-full rounded border border-zinc-600 bg-zinc-700 p-2"><option value="MACHINING">委外加工</option><option value="HEAT_TREATMENT">委外熱處理</option></select></label><label className="text-sm">委外廠商<Input value={supplier} onChange={e => setSupplier(e.target.value)} className="mt-2 border-zinc-600 bg-zinc-700" /></label><p className="text-xs text-zinc-400">回廠後會再次進入品質檢驗，不直接放行。</p></>}
++      <DialogFooter><Button disabled={workflow.busy} onClick={() => setApproval(null)} className="bg-zinc-700 text-white">取消</Button><Button disabled={blocked || !approvalValid} onClick={() => void approve()} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">{workflow.busy ? '處理中…' : '確認核可並建立'}</Button></DialogFooter>
++    </DialogContent></Dialog>
++  </section>;
++}
+--- a/src/components/layout/AppLayout.tsx
++++ b/src/components/layout/AppLayout.tsx
+@@ -40,6 +40,7 @@
+   { label: '開工造模', path: '/molding', icon: <Layers className="w-5 h-5" />, roles: ['Admin', 'Production'] },
+   { label: '熔解管理', path: '/melting-management', icon: <Flame className="w-5 h-5" />, roles: ['Admin', 'Production'] },
+   { label: '品質檢驗', path: '/quality', icon: <CheckCircle className="w-5 h-5" />, roles: ['Admin', 'QC'] },
++  { label: '委外製程', path: '/outsourcing', icon: <Factory className="w-5 h-5" />, roles: ['Admin', 'Production', 'QC'] },
+   { label: '入庫', path: '/warehouse', icon: <Warehouse className="w-5 h-5" />, roles: ['Admin', 'Warehouse'] },
+   { label: '出貨', path: '/shipment', icon: <Truck className="w-5 h-5" />, roles: ['Admin', 'Warehouse'] },
+   { label: '模具管理', path: '/mold-management', icon: <Box className="w-5 h-5" />, roles: ['Admin', 'Production'] },
+--- a/src/hooks/useQualityWorkflow.ts
++++ b/src/hooks/useQualityWorkflow.ts
+@@ -0,0 +1,64 @@
++import { useCallback, useEffect, useRef, useState } from 'react';
++import { toast } from '@/hooks/use-toast';
++import { readQualityWorkflow, runQualityCommand, type WorkflowCommand, type WorkflowSnapshot } from '@/lib/qualityWorkflow';
++
++export function useQualityWorkflow(trigger?: unknown) {
++  const [snapshot, setSnapshot] = useState<WorkflowSnapshot | null>(null);
++  const [error, setError] = useState('');
++  const [busy, setBusy] = useState(false);
++  const [loading, setLoading] = useState(true);
++  const lock = useRef(false);
++  const request = useRef<{ key: string; id: string } | null>(null);
++  const generation = useRef(0);
++  const reload = useCallback(async () => {
++    const version = ++generation.current;
++    setLoading(true);
++    try {
++      const data = await readQualityWorkflow();
++      if (version !== generation.current) return false;
++      setSnapshot(data);
++      setError('');
++      return true;
++    } catch (err) {
++      if (version === generation.current) setError(err instanceof Error ? err.message : '清單讀取失敗，請重新讀取。');
++      return false;
++    } finally {
++      if (version === generation.current) setLoading(false);
++    }
++  }, []);
++  useEffect(() => {
++    void reload();
++    return () => { generation.current++; };
++  }, [reload, trigger]);
++
++  const execute = async (command: WorkflowCommand, message: string, onConfirmed?: () => void) => {
++    if (lock.current || !snapshot || error || loading) return false;
++    lock.current = true;
++    setBusy(true);
++    try {
++      const key = JSON.stringify(command);
++      if (request.current && request.current.key !== key) {
++        throw new Error('上一筆操作尚未確認，請先以原內容重試或重新讀取核對，勿更換內容重送。');
++      }
++      request.current ??= { key, id: crypto.randomUUID() };
++      await runQualityCommand(command, request.current.id);
++      request.current = null;
++      onConfirmed?.();
++      const refreshed = await reload();
++      toast({ title: refreshed ? message : `${message}，但清單未更新`, description: refreshed ? undefined : '操作已完成，請勿重複送出；請重新讀取清單確認。' });
++      return true;
++    } catch (err) {
++      toast({ title: '操作未確認完成', description: err instanceof Error ? err.message : '請保留內容並重試。', variant: 'destructive' });
++      return false;
++    } finally {
++      lock.current = false;
++      setBusy(false);
++    }
++  };
++  const reconcile = async () => {
++    if (lock.current) return;
++    if (await reload()) request.current = null;
++  };
++  return { snapshot, error, busy, loading, reload: reconcile, execute };
++}
++export type QualityWorkflowController = ReturnType<typeof useQualityWorkflow>;
+--- a/src/lib/pageAccess.ts
++++ b/src/lib/pageAccess.ts
+@@ -8,6 +8,7 @@
+   '/molding': ['Admin', 'Production'],
+   '/melting-management': ['Admin', 'Production'],
+   '/quality': ['Admin', 'QC'],
++  '/outsourcing': ['Admin', 'Production', 'QC'],
+   '/warehouse': ['Admin', 'Warehouse'],
+   '/shipment': ['Admin', 'Warehouse'],
+   '/mold-management': ['Admin', 'Production'],
+--- a/src/lib/qualityWorkflow.ts
++++ b/src/lib/qualityWorkflow.ts
+@@ -0,0 +1,79 @@
++import { supabase } from './supabase';
++import type { QualityInspection, WorkOrder } from './types';
++
++export type OutsourceKind = 'MACHINING' | 'HEAT_TREATMENT' | 'MANUFACTURING';
++export const outsourceLabels: Record<OutsourceKind, string> = {
++  MACHINING: '委外加工', HEAT_TREATMENT: '委外熱處理', MANUFACTURING: '委外製造',
++};
++export type QualityStage = 'IN_PROGRESS' | 'COMPLETED' | 'RELEASED';
++export interface QualitySource {
++  source_kind: 'CASTING' | 'OUTSOURCE';
++  source_id: string;
++  source_no: string;
++  batch_id: string | null;
++  work_order_id: string;
++  work_order_item_id: string;
++  order_no: string;
++  customer: string;
++  product_name: string;
++  material: string;
++  quantity: number;
++}
++export interface QualityJob extends QualitySource {
++  id: string;
++  stage: QualityStage;
++  inspection_id: string | null;
++  pass_quantity: number;
++  result: 'PASS' | 'FAIL' | 'CONDITIONAL' | null;
++  destination: 'WAREHOUSE' | 'SHIPMENT' | 'OUTSOURCE' | null;
++  destination_id: string | null;
++  created_at: string;
++}
++export interface OutsourceOrder extends Omit<QualitySource, 'source_kind' | 'source_id' | 'source_no'> {
++  id: string;
++  outsource_no: string;
++  kind: OutsourceKind;
++  supplier: string;
++  status: 'SENT' | 'RETURNED';
++  returned_at: string | null;
++  source_job_id: string | null;
++  created_at: string;
++}
++export interface WorkflowSnapshot {
++  sources: QualitySource[];
++  jobs: QualityJob[];
++  outsourcing: OutsourceOrder[];
++  orders: WorkOrder[];
++}
++export type WorkflowCommand =
++  | { action: 'start'; source_kind: QualitySource['source_kind']; source_id: string }
++  | { action: 'complete'; job_id: string; inspection: Partial<QualityInspection> }
++  | { action: 'release'; job_id: string; destination: 'WAREHOUSE' | 'SHIPMENT' | 'OUTSOURCE'; location?: string; ship_date?: string; kind?: OutsourceKind; supplier?: string }
++  | { action: 'manufacture'; work_order_id: string; work_order_item_id: string; quantity: number; supplier: string }
++  | { action: 'return'; outsource_id: string };
++
++export function pendingQualitySources(snapshot: WorkflowSnapshot): QualitySource[] {
++  const used = new Set(snapshot.jobs.map(job => `${job.source_kind}:${job.source_id}`));
++  return snapshot.sources.filter(source => !used.has(`${source.source_kind}:${source.source_id}`));
++}
++
++function workflowError(message: string): Error {
++  if (/PGRST202|does not exist|schema cache|permission denied|row-level security|未啟用/.test(message)) {
++    return new Error('品質／委外流程尚未啟用或尚未授權。請由管理員審核並套用資料庫支援；目前不會暫存或送入背景同步。');
++  }
++  return new Error(message);
++}
++export async function readQualityWorkflow(): Promise<WorkflowSnapshot> {
++  const { data, error } = await supabase.rpc('read_quality_workflow');
++  if (error) throw workflowError(`${error.code || ''} ${error.message}`);
++  if (!data || !['sources', 'jobs', 'outsourcing', 'orders'].every(key => Array.isArray(data[key]))) {
++    throw new Error('品質／委外清單回應不完整，請重新讀取。');
++  }
++  return data as WorkflowSnapshot;
++}
++export async function runQualityCommand(command: WorkflowCommand, requestId: string): Promise<{ id: string }> {
++  const { data, error } = await supabase.rpc('quality_workflow_command', { p_request_id: requestId, p_command: command });
++  if (error) throw workflowError(`${error.code || ''} ${error.message}`);
++  if (!data?.id) throw new Error('操作未確認成功，請保留內容並重新讀取核對；重試將沿用同一請求識別碼。');
++  return data;
++}
+--- a/src/pages/Outsourcing.tsx
++++ b/src/pages/Outsourcing.tsx
+@@ -0,0 +1,50 @@
++import { useState } from 'react';
++import { Link } from 'react-router-dom';
++import { Factory, Plus, ArrowLeftRight } from 'lucide-react';
++import AppLayout from '@/components/layout/AppLayout';
++import { Button } from '@/components/ui/button';
++import { Input } from '@/components/ui/input';
++import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
++import { WorkflowStatus } from '@/components/QualityWorkflowBoard';
++import { useQualityWorkflow } from '@/hooks/useQualityWorkflow';
++import { useSyncTrigger } from '@/hooks/useSyncedData';
++import { orderItems } from '@/lib/workOrderItems';
++import { outsourceLabels, type OutsourceKind, type OutsourceOrder } from '@/lib/qualityWorkflow';
++
++export default function Outsourcing() {
++  const workflow = useQualityWorkflow(useSyncTrigger());
++  const [tab, setTab] = useState<OutsourceKind>('MACHINING');
++  const [open, setOpen] = useState(false);
++  const [returning, setReturning] = useState<OutsourceOrder | null>(null);
++  const [form, setForm] = useState({ work_order_id: '', work_order_item_id: '', quantity: 1, supplier: '' });
++  const orders = workflow.snapshot?.orders || [];
++  const selected = orders.find(order => order.id === form.work_order_id);
++  const items = selected ? orderItems(selected) : [];
++  const rows = (workflow.snapshot?.outsourcing || []).filter(row => row.kind === tab);
++  const blocked = workflow.busy || workflow.loading || !!workflow.error || !workflow.snapshot;
++  const submit = async () => {
++    await workflow.execute({ action: 'manufacture', ...form, supplier: form.supplier.trim() }, '委外製造單已建立', () => {
++      setOpen(false); setForm({ work_order_id: '', work_order_item_id: '', quantity: 1, supplier: '' }); setTab('MANUFACTURING');
++    });
++  };
++  return <AppLayout><main className="space-y-6 text-zinc-100">
++    <header className="flex flex-wrap items-center justify-between gap-4"><div><p className="mb-2 text-xs tracking-widest text-amber-400">生產流程 / 廠外作業</p><h1 className="flex items-center gap-2 text-2xl font-bold"><Factory className="h-6 w-6 text-amber-400" />委外製程</h1><p className="mt-2 text-sm text-zinc-400">加工、熱處理與委外製造統一追蹤，回廠後一律送品質檢驗。</p></div>
++      <Button disabled={blocked} onClick={() => setOpen(true)} className="bg-amber-500 text-zinc-950 hover:bg-amber-400"><Plus className="mr-2 h-4 w-4" />從工單建立委外製造</Button>
++    </header>
++    <WorkflowStatus workflow={workflow} />
++    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3" role="tablist" aria-label="委外類別">{(Object.keys(outsourceLabels) as OutsourceKind[]).map(kind => <button key={kind} role="tab" aria-selected={kind === tab} onClick={() => setTab(kind)} className={`rounded-xl border p-4 text-left ${tab === kind ? 'border-amber-500 bg-amber-500/10 text-amber-200' : 'border-zinc-700 bg-zinc-800 text-zinc-300'}`}><span className="font-semibold">{outsourceLabels[kind]}</span><p className="mt-1 text-xs text-zinc-400">{kind === 'MANUFACTURING' ? '直接關聯工單品項，不經廠內造模' : '由檢驗完成項目核可轉入'}</p><strong className="mt-3 block text-2xl">{workflow.snapshot ? workflow.snapshot.outsourcing.filter(row => row.kind === kind).length : '—'}</strong></button>)}</div>
++    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">{outsourceLabels[tab]}清單</h2><Link to="/quality" className="text-sm text-amber-300 underline underline-offset-4">前往品質檢驗核可加工／熱處理</Link></div>
++    <div className="space-y-3">{rows.map(row => <article key={row.id} className="flex flex-wrap items-center gap-5 rounded-xl border border-zinc-700 bg-zinc-800 p-5"><div className="min-w-0 flex-1"><p className="break-all font-mono text-xs text-amber-300">{row.outsource_no}</p><h3 className="mt-2 font-semibold">{row.product_name} <span className="ml-2 text-sm font-normal text-zinc-400">{row.quantity} 件</span></h3><p className="mt-2 text-sm text-zinc-400">{row.order_no} · {row.customer} · {row.material}</p><p className="mt-1 text-sm text-zinc-300">委外廠商：{row.supplier}</p></div>
++      <div className="text-sm"><span className={`rounded-full px-3 py-1 ${row.status === 'SENT' ? 'bg-blue-500/15 text-blue-300' : 'bg-green-500/15 text-green-300'}`}>{row.status === 'SENT' ? '委外中' : '已回廠・送品質檢驗'}</span>{row.returned_at && <p className="mt-2 text-xs text-zinc-400">{new Date(row.returned_at).toLocaleDateString('zh-TW')}</p>}</div>
++      {row.status === 'SENT' ? <Button disabled={blocked} onClick={() => setReturning(row)} className="bg-zinc-700 text-white hover:bg-zinc-600"><ArrowLeftRight className="mr-2 h-4 w-4" />登記回廠</Button> : <Link className="text-sm text-amber-300 underline" to="/quality">查看檢驗流程</Link>}
++    </article>)}{rows.length === 0 && <div className="rounded-xl border border-dashed border-zinc-700 p-12 text-center text-zinc-400">{workflow.snapshot ? '目前沒有此類委外單' : '資料尚未載入，請先確認流程已啟用'}</div>}</div>
++    <Dialog open={open} onOpenChange={next => { if (!workflow.busy) setOpen(next); }}><DialogContent className="border-zinc-700 bg-zinc-800 text-zinc-100"><DialogHeader><DialogTitle>從工單建立委外製造</DialogTitle></DialogHeader><p className="text-sm text-zinc-400">可安排尚未進入廠內造模的工單數量，回廠後須先檢驗。</p>
++      <label className="text-sm">工單<select value={form.work_order_id} onChange={e => setForm({ ...form, work_order_id: e.target.value, work_order_item_id: '' })} className="mt-2 block w-full rounded border border-zinc-600 bg-zinc-700 p-2"><option value="">選擇工單</option>{orders.map(order => <option key={order.id} value={order.id}>{order.order_no} · {order.customer}</option>)}</select></label>
++      <label className="text-sm">品項<select value={form.work_order_item_id} onChange={e => setForm({ ...form, work_order_item_id: e.target.value })} className="mt-2 block w-full rounded border border-zinc-600 bg-zinc-700 p-2"><option value="">選擇品項</option>{items.map(item => <option key={item.id} value={item.id}>{item.line_no} · {item.product_name} · 訂單 {item.quantity} 件</option>)}</select></label>
++      <label className="text-sm">委外數量<Input type="number" min={1} step={1} value={form.quantity} onChange={e => setForm({ ...form, quantity: Number(e.target.value) })} className="mt-2 border-zinc-600 bg-zinc-700" /></label>
++      <label className="text-sm">委外廠商<Input value={form.supplier} onChange={e => setForm({ ...form, supplier: e.target.value })} className="mt-2 border-zinc-600 bg-zinc-700" /></label>
++      <DialogFooter><Button disabled={workflow.busy} onClick={() => setOpen(false)} className="bg-zinc-700 text-white">取消</Button><Button disabled={blocked || !form.work_order_item_id || !form.supplier.trim() || !Number.isInteger(form.quantity) || form.quantity < 1} onClick={() => void submit()} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">{workflow.busy ? '建立中…' : '建立委外製造單'}</Button></DialogFooter>
++    </DialogContent></Dialog>
++    <Dialog open={!!returning} onOpenChange={next => { if (!next && !workflow.busy) setReturning(null); }}><DialogContent className="border-zinc-700 bg-zinc-800 text-zinc-100"><DialogHeader><DialogTitle>確認委外回廠</DialogTitle></DialogHeader><p>{returning?.product_name} · {returning?.quantity} 件</p><p className="text-sm text-zinc-400">確認整筆回廠後，將進入品質檢驗的「委外製程」待檢清單，不會直接入庫或出貨。</p><DialogFooter><Button disabled={workflow.busy} onClick={() => setReturning(null)} className="bg-zinc-700 text-white">取消</Button><Button disabled={blocked} onClick={() => returning && void workflow.execute({ action: 'return', outsource_id: returning.id }, '回廠已登記，已列入委外待檢驗', () => setReturning(null))} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">確認回廠並送檢</Button></DialogFooter></DialogContent></Dialog>
++  </main></AppLayout>;
++}
+--- a/src/pages/Quality.tsx
++++ b/src/pages/Quality.tsx
+@@ -1,3 +1,6 @@
++import QualityWorkflowBoard from '@/components/QualityWorkflowBoard';
++import { useQualityWorkflow } from '@/hooks/useQualityWorkflow';
++import type { QualityJob } from '@/lib/qualityWorkflow';
+ import { useState, useMemo, useEffect } from 'react';
+ import { batchItem } from '@/lib/workOrderItems';
+ import { useSyncTrigger } from '@/hooks/useSyncedData';
+@@ -231,7 +234,8 @@
+ }
+ 
+ export default function Quality() {
+-  const [activeTab, setActiveTab] = useState(() => new URLSearchParams(window.location.search).get('tab') === 'capa' ? 'capa' : 'inspections');
++  const [activeTab, setActiveTab] = useState(() => new URLSearchParams(window.location.search).get('tab') === 'capa' ? 'capa' : 'workflow');
++  const [workflowJob, setWorkflowJob] = useState<QualityJob | null>(null);
+   const [searchTerm, setSearchTerm] = useState('');
+   const [typeFilter, setTypeFilter] = useState<string>('ALL');
+   const [resultFilter, setResultFilter] = useState<string>('ALL');
+@@ -308,6 +312,7 @@
+ 
+   // Data refresh - also triggered by real-time sync from other devices
+   const syncTrigger = useSyncTrigger();
++  const workflow = useQualityWorkflow(syncTrigger);
+   const [inspections, setInspections] = useState<any[]>([]);
+   const [defectRecords, setDefectRecords] = useState<any[]>([]);
+   const [capaRecords, setCapaRecords] = useState<any[]>([]);
+@@ -332,12 +337,13 @@
+     setMeltingRecords(melt);
+   };
+ 
+-  const refresh = () => { loadAllData(); };
++  const refresh = () => { void loadAllData().catch(() => toast({ title: '檢驗紀錄清單未更新', description: '請重新讀取確認，勿重複送出已完成操作。', variant: 'destructive' })); };
+ 
+   useEffect(() => {
+     let cancelled = false;
+     (async () => {
+-      await loadAllData();
++      try { await loadAllData(); }
++      catch { if (!cancelled) toast({ title: '檢驗紀錄讀取失敗，請重新整理確認', variant: 'destructive' }); }
+     })();
+     return () => { cancelled = true; };
+   }, [syncTrigger]);
+@@ -406,8 +412,42 @@
+     return sorted.filter(b => b.status === 'Completed' || b.id === inspForm.batch_id);
+   }, [batches, inspForm.type, inspForm.batch_id]);
+ 
++  const openWorkflowInspection = (job: QualityJob) => {
++    setWorkflowJob(job);
++    setEditingInspectionId(null);
++    const type: InspectionType = job.source_kind === 'CASTING' ? 'CASTING' : 'OUTSOURCE';
++    setInspForm({ type, batch_id: job.batch_id || '', batch_no: job.source_no,
++      work_order_id: job.work_order_id, order_no: job.order_no, customer: job.customer,
++      product_name: job.product_name, material: job.material, heat_no: '', inspector: '',
++      inspected_quantity: job.quantity, pass_quantity: job.quantity, sampling_method: '全檢', remarks: '',
++    });
++    setItemResults(getInspectionItems(type).map(item => ({ item, result: 'OK' as const })));
++    setPhotos([]);
++    setShowInspectionDialog(true);
++  };
++
++  const viewWorkflowInspection = async (job: QualityJob) => {
++    try {
++      const rows = await getQualityInspections();
++      setInspections(rows);
++      const inspection = rows.find(row => row.id === job.inspection_id);
++      if (!inspection) throw new Error('找不到檢驗明細，請重新讀取確認。');
++      setSelectedInspection(inspection);
++      setShowDetailDialog(true);
++    } catch (err) {
++      toast({ title: '檢驗詳情讀取失敗', description: err instanceof Error ? err.message : '請稍後再試', variant: 'destructive' });
++    }
++  };
++
++  const isWorkflowInspection = (id: string) => inspections.some(row => row.id === id && row.inspection_no?.startsWith('QWF-')) || !!workflow.snapshot?.jobs.some(job => job.inspection_id === id);
++
+   // 開啟編輯對話框：以既有紀錄回填表單、檢驗項目與照片
+   const openEditInspection = (insp: QualityInspection) => {
++    if (isWorkflowInspection(insp.id)) {
++      toast({ title: '此紀錄由檢驗流程管理，請在流程清單查看或核可。' });
++      return;
++    }
++    setWorkflowJob(null);
+     setEditingInspectionId(insp.id);
+     setInspForm({
+       type: insp.type,
+@@ -513,6 +553,12 @@
+ 
+   // Submit inspection
+   const submitInspection = async () => {
++    if (submitting || workflow.busy) return;
++    if (!Number.isInteger(inspForm.inspected_quantity) || !Number.isInteger(inspForm.pass_quantity)
++      || inspForm.inspected_quantity <= 0 || inspForm.pass_quantity < 0 || inspForm.pass_quantity > inspForm.inspected_quantity) {
++      toast({ title: '請確認檢驗與合格數量為有效整數，合格數不可超過檢驗數。', variant: 'destructive' });
++      return;
++    }
+     // 濾除未填項目名稱的空白列；量測值／標準值／備註皆可不填
+     const validItems = itemResults.filter(r => (r.item || '').trim() !== '');
+     // PNG（部分不合格）／ANG（全部不合格）／舊值 NG 皆視為不合格項目；X 不計入
+@@ -552,6 +598,15 @@
+       remarks: inspForm.remarks,
+     };
+ 
++    if (workflowJob) {
++      await workflow.execute({ action: 'complete', job_id: workflowJob.id, inspection: payload }, '檢驗已完成，已移入待核可', () => {
++        setShowInspectionDialog(false);
++        setWorkflowJob(null);
++        setEditingInspectionId(null);
++      });
++      refresh();
++      return;
++    }
+     setSubmitting(true);
+     try {
+       if (editingInspectionId) {
+@@ -581,6 +636,11 @@
+ 
+   // 開啟放行處置對話框（僅合格／條件放行之檢驗紀錄可使用）
+   const openRelease = (insp: QualityInspection, mode: 'WAREHOUSE' | 'SHIPMENT') => {
++    if (isWorkflowInspection(insp.id)) {
++      toast({ title: '請從「檢驗完成・待核可」選擇去向，避免重複產單。' });
++      setActiveTab('workflow');
++      return;
++    }
+     setReleaseInspection(insp);
+     setReleaseMode(mode);
+     setReleaseForm({
+@@ -793,6 +853,7 @@
+       {/* Main Tabs */}
+       <Tabs value={activeTab} onValueChange={setActiveTab}>
+         <TabsList className="bg-slate-800 border border-slate-700">
++          <TabsTrigger value="workflow" className="data-[state=active]:bg-slate-700">待檢驗／檢驗流程</TabsTrigger>
+           <TabsTrigger value="inspections" className="data-[state=active]:bg-slate-700">
+             <ClipboardCheck className="w-4 h-4 mr-1" />檢驗紀錄
+           </TabsTrigger>
+@@ -807,6 +868,7 @@
+           </TabsTrigger>
+         </TabsList>
+ 
++        <TabsContent value="workflow"><QualityWorkflowBoard workflow={workflow} onInspect={openWorkflowInspection} onCompleted={job => void viewWorkflowInspection(job)} /></TabsContent>
+         {/* Inspections Tab */}
+         <TabsContent value="inspections" className="space-y-4">
+           {/* Toolbar */}
+@@ -843,14 +905,9 @@
+                 </SelectContent>
+               </Select>
+             </div>
+-            <div className="flex gap-2">
+-              <Button size="sm" onClick={() => openNewInspection('CASTING')} className="bg-blue-600 hover:bg-blue-700">
+-                <Plus className="w-4 h-4 mr-1" />鑄件檢驗
+-              </Button>
+-              <Button size="sm" onClick={() => openNewInspection('OUTSOURCE')} className="bg-purple-600 hover:bg-purple-700">
+-                <Plus className="w-4 h-4 mr-1" />外包檢驗
+-              </Button>
+-            </div>
++            <Button size="sm" onClick={() => setActiveTab('workflow')} className="bg-blue-600 text-white hover:bg-blue-700">
++              <ClipboardCheck className="w-4 h-4 mr-1" />從待檢驗清單開始
++            </Button>
+           </div>
+ 
+           {/* Inspection List */}
+@@ -911,12 +968,13 @@
+                                 size="sm"
+                                 variant="ghost"
+                                 title="編輯修改"
++                                disabled={isWorkflowInspection(insp.id)}
+                                 className="text-blue-400 hover:text-blue-300"
+                                 onClick={() => openEditInspection(insp)}
+                               >
+                                 <Pencil className="w-4 h-4" />
+                               </Button>
+-                              {(insp.result === 'PASS' || insp.result === 'CONDITIONAL') && (
++                              {!isWorkflowInspection(insp.id) && (insp.result === 'PASS' || insp.result === 'CONDITIONAL') && (
+                                 <>
+                                   <Button
+                                     size="sm"
+@@ -942,6 +1000,7 @@
+                                 size="sm"
+                                 variant="ghost"
+                                 title="刪除"
++                                disabled={isWorkflowInspection(insp.id)}
+                                 className="text-red-400 hover:text-red-300"
+                                 onClick={async () => { try { await deleteQualityInspection(insp.id); refresh(); } catch (e) { const m = e instanceof Error ? e.message : ''; console.error('[Quality] delete failed:', e); toast({ title: m.includes('policy') || m.includes('permission') ? '權限不足，刪除失敗' : '刪除失敗，請稍後再試', variant: 'destructive' }); } }}
+                               >
+@@ -1255,7 +1314,7 @@
+       </Tabs>
+ 
+       {/* New Inspection Dialog */}
+-      <Dialog open={showInspectionDialog} onOpenChange={setShowInspectionDialog}>
++      <Dialog open={showInspectionDialog} onOpenChange={open => { if (!workflow.busy && !submitting) { setShowInspectionDialog(open); if (!open) setWorkflowJob(null); } }}>
+         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto bg-slate-800 border-slate-700">
+           <DialogHeader>
+             <DialogTitle className="text-slate-100">
+@@ -1270,13 +1329,13 @@
+                 <Label className="text-slate-300">
+                   選擇批次{inspForm.type === 'CASTING' ? '（僅已完成造模批次）' : ''}
+                 </Label>
+-                <BatchCombobox
++                {workflowJob ? <div className="rounded border border-slate-600 bg-slate-700 p-3 text-sm text-slate-100"><p>{workflowJob.source_kind === 'CASTING' ? '已澆注來源' : '委外回廠來源'}：{workflowJob.source_no}</p><p className="mt-1 text-xs text-slate-300">{workflowJob.product_name} · {workflowJob.quantity} 件；來源與品項不可更換。</p></div> : <BatchCombobox
+                   batches={selectableBatches}
+                   value={inspForm.batch_id}
+                   onSelect={selectBatch}
+                   placeholder="選擇造模批次（可搜尋客戶／品名）"
+                   emptyText={inspForm.type === 'CASTING' ? '查無已完成的造模批次' : '查無符合的造模批次'}
+-                />
++                />}
+                 {editingInspectionId && (
+                   <p className="text-xs text-slate-400 mt-1">編輯模式：檢驗單號與建立時間保持不變</p>
+                 )}
+@@ -1343,6 +1402,7 @@
+                 <Input
+                   type="number"
+                   value={inspForm.inspected_quantity}
++                  disabled={!!workflowJob}
+                   onChange={e => setInspForm(prev => ({ ...prev, inspected_quantity: Number(e.target.value) }))}
+                   className="bg-slate-700 border-slate-600 text-slate-200"
+                 />
+@@ -1532,8 +1592,8 @@
+           </div>
+ 
+           <DialogFooter>
+-            <Button variant="outline" onClick={() => setShowInspectionDialog(false)}>取消</Button>
+-            <Button onClick={submitInspection} disabled={!inspForm.batch_id || !inspForm.inspector || submitting}>
++            <Button variant="outline" disabled={submitting || workflow.busy} onClick={() => { setShowInspectionDialog(false); setWorkflowJob(null); }}>取消</Button>
++            <Button onClick={submitInspection} disabled={(!workflowJob && !inspForm.batch_id) || !inspForm.inspector.trim() || submitting || workflow.busy || (!!workflowJob && (!!workflow.error || workflow.loading))}>
+               {submitting && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
+               {editingInspectionId ? '儲存修改' : '提交檢驗'}
+             </Button>
+@@ -1763,11 +1823,12 @@
+                 <Button variant="outline" onClick={() => setShowDetailDialog(false)}>關閉</Button>
+                 <Button
+                   className="bg-blue-600 hover:bg-blue-700"
++                  disabled={isWorkflowInspection(selectedInspection.id)}
+                   onClick={() => { setShowDetailDialog(false); openEditInspection(selectedInspection); }}
+                 >
+                   <Pencil className="w-4 h-4 mr-1" />編輯此紀錄
+                 </Button>
+-                {(selectedInspection.result === 'PASS' || selectedInspection.result === 'CONDITIONAL') && (
++                {!isWorkflowInspection(selectedInspection.id) && (selectedInspection.result === 'PASS' || selectedInspection.result === 'CONDITIONAL') && (
+                   <>
+                     <Button
+                       className="bg-amber-600 hover:bg-amber-700"
+--- a/src/pages/UserManagement.tsx
++++ b/src/pages/UserManagement.tsx
+@@ -29,6 +29,7 @@
+   { path: '/molding', label: '開工造模' },
+   { path: '/melting-management', label: '熔解管理' },
+   { path: '/quality', label: '品質檢驗' },
++  { path: '/outsourcing', label: '委外製程' },
+   { path: '/warehouse', label: '入庫' },
+   { path: '/shipment', label: '出貨' },
+   { path: '/traceability', label: '生產追溯' },
+--- a/supabase_quality_workflow.sql
++++ b/supabase_quality_workflow.sql
+@@ -0,0 +1,199 @@
++-- 待 Codex／資料庫管理員審核；本檔尚未套用，禁止直接在正式環境執行。
++-- SECURITY INVOKER + RLS：不新增寬鬆存取政策，不沿用前端角色作為資料庫授權。
++-- 安裝前須確認現有實際 schema、登入機制及角色政策；先在隔離資料庫驗證。
++BEGIN;
++-- 舊版結構僅允許 FAI/IPQC/FQC/OQC；擴充但不移除歷史類型。
++ALTER TABLE public.quality_inspections DROP CONSTRAINT IF EXISTS quality_inspections_type_check;
++ALTER TABLE public.quality_inspections ADD CONSTRAINT quality_inspections_type_check
++ CHECK (type IN ('CASTING','OUTSOURCE','FAI','IPQC','FQC','OQC'));
++CREATE TABLE public.quality_workflow_jobs (
++ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++ source_kind text NOT NULL CHECK (source_kind IN ('CASTING','OUTSOURCE')),
++ source_id uuid NOT NULL,
++ source_no text NOT NULL,
++ batch_id uuid REFERENCES public.molding_batches(id),
++ work_order_id uuid NOT NULL REFERENCES public.work_orders(id),
++ work_order_item_id text NOT NULL,
++ order_no text NOT NULL, customer text NOT NULL, product_name text NOT NULL, material text NOT NULL,
++ quantity integer NOT NULL CHECK (quantity>0),
++ stage text NOT NULL DEFAULT 'IN_PROGRESS' CHECK (stage IN ('IN_PROGRESS','COMPLETED','RELEASED')),
++ inspection_id uuid UNIQUE REFERENCES public.quality_inspections(id),
++ pass_quantity integer NOT NULL DEFAULT 0 CHECK (pass_quantity>=0 AND pass_quantity<=quantity),
++ result text CHECK (result IN ('PASS','FAIL','CONDITIONAL')),
++ destination text CHECK (destination IN ('WAREHOUSE','SHIPMENT','OUTSOURCE')),
++ destination_id uuid,
++ created_at timestamptz NOT NULL DEFAULT now(),
++ UNIQUE(source_kind,source_id)
++);
++CREATE TABLE public.outsource_orders (
++ id uuid PRIMARY KEY,
++ outsource_no text NOT NULL UNIQUE,
++ kind text NOT NULL CHECK (kind IN ('MACHINING','HEAT_TREATMENT','MANUFACTURING')),
++ source_job_id uuid UNIQUE REFERENCES public.quality_workflow_jobs(id),
++ batch_id uuid REFERENCES public.molding_batches(id),
++ work_order_id uuid NOT NULL REFERENCES public.work_orders(id),
++ work_order_item_id text NOT NULL,
++ order_no text NOT NULL, customer text NOT NULL, product_name text NOT NULL, material text NOT NULL,
++ quantity integer NOT NULL CHECK (quantity>0),
++ supplier text NOT NULL CHECK (length(trim(supplier))>0),
++ status text NOT NULL DEFAULT 'SENT' CHECK (status IN ('SENT','RETURNED')),
++ returned_at timestamptz,
++ created_at timestamptz NOT NULL DEFAULT now()
++);
++CREATE TABLE public.quality_workflow_requests (
++ id uuid PRIMARY KEY,
++ command jsonb NOT NULL,
++ response jsonb NOT NULL,
++ created_at timestamptz NOT NULL DEFAULT now()
++);
++ALTER TABLE public.quality_workflow_jobs ENABLE ROW LEVEL SECURITY;
++ALTER TABLE public.outsource_orders ENABLE ROW LEVEL SECURITY;
++ALTER TABLE public.quality_workflow_requests ENABLE ROW LEVEL SECURITY;
++REVOKE ALL ON public.quality_workflow_jobs, public.outsource_orders, public.quality_workflow_requests FROM PUBLIC, anon, authenticated;
++-- 不在此授權任何業務寫入。審核者必須另行配置對應身分的 GRANT 與 RLS 政策。
++
++CREATE FUNCTION public.quality_order_item(p_order public.work_orders, p_item_id text) RETURNS jsonb
++LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=public,pg_temp AS $$
++DECLARE item jsonb;
++BEGIN
++ IF coalesce(jsonb_array_length(p_order.items),0)=0 THEN
++  IF p_item_id<>'legacy' THEN RAISE EXCEPTION '找不到工單品項'; END IF;
++  RETURN jsonb_build_object('id','legacy','quantity',p_order.quantity,'product_name',p_order.product_name,'material',p_order.material);
++ END IF;
++ SELECT value INTO item FROM jsonb_array_elements(p_order.items) WHERE value->>'id'=p_item_id;
++ IF item IS NULL THEN RAISE EXCEPTION '找不到工單品項'; END IF;
++ RETURN item;
++END; $$;
++
++CREATE FUNCTION public.quality_workflow_sources() RETURNS jsonb
++LANGUAGE sql STABLE SECURITY INVOKER SET search_path=public,pg_temp AS $$
++ WITH selected AS (
++  SELECT p.batch_id::uuid AS batch_id,sum(p.quantity)::integer AS quantity
++  FROM public.melt_pourings p GROUP BY p.batch_id
++ ), casting AS (
++  SELECT 'CASTING'::text AS source_kind,b.id AS source_id,b.batch_no AS source_no,b.id AS batch_id,
++   w.id AS work_order_id,coalesce(b.work_order_item_id,'legacy') AS work_order_item_id,
++   w.order_no,w.customer,b.product_name,b.material,s.quantity
++  FROM selected s JOIN public.molding_batches b ON b.id=s.batch_id JOIN public.work_orders w ON w.id=b.work_order_id
++  WHERE s.quantity>0 AND NOT EXISTS (
++   SELECT 1 FROM public.quality_inspections i WHERE i.batch_id=b.id AND i.type<>'OUTSOURCE'
++   AND NOT EXISTS (SELECT 1 FROM public.quality_workflow_jobs j WHERE j.inspection_id=i.id)
++  )
++ ), returned AS (
++  SELECT 'OUTSOURCE'::text AS source_kind,o.id AS source_id,o.outsource_no AS source_no,o.batch_id,
++   o.work_order_id,o.work_order_item_id,o.order_no,o.customer,o.product_name,o.material,o.quantity
++  FROM public.outsource_orders o WHERE o.status='RETURNED'
++ ) SELECT coalesce(jsonb_agg(to_jsonb(s)),'[]'::jsonb) FROM (SELECT * FROM casting UNION ALL SELECT * FROM returned) s;
++$$;
++
++CREATE FUNCTION public.read_quality_workflow() RETURNS jsonb
++LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=public,pg_temp AS $$
++BEGIN
++ IF NOT has_table_privilege(current_user,'public.quality_workflow_jobs','SELECT')
++ OR NOT has_table_privilege(current_user,'public.outsource_orders','SELECT') THEN
++  RAISE EXCEPTION '品質／委外流程未啟用：尚未完成存取授權';
++ END IF;
++ RETURN jsonb_build_object(
++  'sources',public.quality_workflow_sources(),
++  'jobs',coalesce((SELECT jsonb_agg(to_jsonb(j) ORDER BY j.created_at DESC) FROM public.quality_workflow_jobs j),'[]'::jsonb),
++  'outsourcing',coalesce((SELECT jsonb_agg(to_jsonb(o) ORDER BY o.created_at DESC) FROM public.outsource_orders o),'[]'::jsonb),
++  'orders',coalesce((SELECT jsonb_agg(to_jsonb(w) ORDER BY w.created_at DESC) FROM public.work_orders w),'[]'::jsonb)
++ );
++END; $$;
++
++CREATE FUNCTION public.quality_workflow_command(p_request_id uuid,p_command jsonb) RETURNS jsonb
++LANGUAGE plpgsql SECURITY INVOKER SET search_path=public,pg_temp AS $$
++DECLARE
++ previous public.quality_workflow_requests%ROWTYPE;
++ job public.quality_workflow_jobs%ROWTYPE;
++ source jsonb; payload jsonb; item jsonb; parent public.work_orders%ROWTYPE;
++ dest_id uuid; response jsonb; action text:=p_command->>'action'; destination text;
++ qty integer; passed integer; defects integer; result text; used numeric; required_stage text;
++BEGIN
++ IF p_request_id IS NULL OR jsonb_typeof(p_command)<>'object' THEN RAISE EXCEPTION '請求無效'; END IF;
++ -- 統一序列化工作流交易，避免同一檢驗或委外單被不同裝置重複處理。
++ PERFORM pg_advisory_xact_lock(72928403);
++ SELECT * INTO previous FROM public.quality_workflow_requests WHERE id=p_request_id;
++ IF FOUND THEN
++  IF previous.command IS DISTINCT FROM p_command THEN RAISE EXCEPTION '同一請求識別碼不可更換內容，請重新讀取核對'; END IF;
++  RETURN previous.response;
++ END IF;
++ IF action='start' THEN
++  SELECT value INTO source FROM jsonb_array_elements(public.quality_workflow_sources())
++   WHERE value->>'source_kind'=p_command->>'source_kind' AND value->>'source_id'=p_command->>'source_id';
++  IF source IS NULL THEN RAISE EXCEPTION '來源不在待檢驗清單，請重新讀取'; END IF;
++  IF EXISTS(SELECT 1 FROM public.quality_workflow_jobs WHERE source_kind=source->>'source_kind' AND source_id=(source->>'source_id')::uuid) THEN
++   RAISE EXCEPTION '此來源已開始檢驗，請重新讀取';
++  END IF;
++  INSERT INTO public.quality_workflow_jobs(source_kind,source_id,source_no,batch_id,work_order_id,work_order_item_id,order_no,customer,product_name,material,quantity)
++  VALUES(source->>'source_kind',(source->>'source_id')::uuid,source->>'source_no',(source->>'batch_id')::uuid,(source->>'work_order_id')::uuid,
++   source->>'work_order_item_id',coalesce(source->>'order_no',''),coalesce(source->>'customer',''),coalesce(source->>'product_name',''),coalesce(source->>'material',''),(source->>'quantity')::integer)
++  RETURNING id INTO dest_id;
++ ELSIF action IN ('complete','release') THEN
++  SELECT * INTO job FROM public.quality_workflow_jobs WHERE id=(p_command->>'job_id')::uuid FOR UPDATE;
++  IF NOT FOUND THEN RAISE EXCEPTION '找不到檢驗工作'; END IF;
++  required_stage:=CASE WHEN action='complete' THEN 'IN_PROGRESS' ELSE 'COMPLETED' END;
++  IF job.stage<>required_stage THEN RAISE EXCEPTION '檢驗狀態已變更，請重新讀取，勿重複產單'; END IF;
++  IF action='complete' THEN
++   payload:=p_command->'inspection';
++   IF jsonb_typeof(payload)<>'object' OR coalesce(trim(payload->>'inspector'),'')='' THEN RAISE EXCEPTION '請填寫檢驗員'; END IF;
++   IF (payload->>'inspected_quantity')::numeric IS DISTINCT FROM job.quantity::numeric THEN RAISE EXCEPTION '檢驗數量須與來源一致'; END IF;
++   IF (payload->>'pass_quantity')::numeric IS NULL OR (payload->>'pass_quantity')::numeric<>trunc((payload->>'pass_quantity')::numeric)
++    OR (payload->>'pass_quantity')::numeric<0 OR (payload->>'pass_quantity')::numeric>job.quantity THEN RAISE EXCEPTION '合格數量無效'; END IF;
++   IF jsonb_typeof(payload->'item_results') IS DISTINCT FROM 'array' THEN RAISE EXCEPTION '檢驗項目無效'; END IF;
++   passed:=(payload->>'pass_quantity')::integer; defects:=job.quantity-passed;
++   IF EXISTS(SELECT 1 FROM jsonb_array_elements(payload->'item_results') r WHERE r->>'result'='ANG') THEN result:='FAIL';
++   ELSIF defects>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements(payload->'item_results') r WHERE r->>'result' IN ('PNG','NG')) THEN
++    result:=CASE WHEN defects>job.quantity*0.1 THEN 'FAIL' ELSE 'CONDITIONAL' END;
++   ELSE result:='PASS'; END IF;
++   dest_id:=gen_random_uuid();
++   INSERT INTO public.quality_inspections(id,inspection_no,type,batch_id,batch_no,work_order_id,order_no,customer,product_name,material,
++    heat_no,inspection_date,inspector,result,inspected_quantity,pass_quantity,defect_count,yield_rate,sampling_method,item_results,defects,attachments,remarks)
++   VALUES(dest_id,'QWF-'||dest_id::text,CASE WHEN job.source_kind='CASTING' THEN 'CASTING' ELSE 'OUTSOURCE' END,job.batch_id,job.source_no,
++    job.work_order_id,job.order_no,job.customer,job.product_name,job.material,coalesce(payload->>'heat_no',''),current_date,payload->>'inspector',result,
++    job.quantity,passed,defects,round(passed::numeric/job.quantity*100,2),coalesce(payload->>'sampling_method','全檢'),payload->'item_results','[]',
++    ARRAY(SELECT jsonb_array_elements_text(coalesce(payload->'attachments','[]'::jsonb))),coalesce(payload->>'remarks',''));
++   UPDATE public.quality_workflow_jobs SET stage='COMPLETED',inspection_id=dest_id,pass_quantity=passed WHERE id=job.id;
++   -- 避免欄位／變數同名歧義：以新增檢驗紀錄的結果為準。
++   UPDATE public.quality_workflow_jobs j SET result=i.result FROM public.quality_inspections i WHERE j.id=job.id AND i.id=dest_id;
++  ELSE
++   IF job.result NOT IN ('PASS','CONDITIONAL') OR job.pass_quantity<=0 THEN RAISE EXCEPTION '僅合格或條件放行且有合格數量可核可'; END IF;
++   destination:=p_command->>'destination';dest_id:=gen_random_uuid();
++   IF destination='WAREHOUSE' THEN
++    IF coalesce(trim(p_command->>'location'),'')='' THEN RAISE EXCEPTION '請填寫庫位'; END IF;
++    INSERT INTO public.warehouse_entries(id,batch_id,batch_no,location,quantity)
++     VALUES(dest_id,job.batch_id,job.source_no,p_command->>'location',job.pass_quantity);
++   ELSIF destination='SHIPMENT' THEN
++    IF coalesce(p_command->>'ship_date','')='' THEN RAISE EXCEPTION '請填寫出貨日期'; END IF;
++    INSERT INTO public.shipment_orders(id,shipment_no,work_order_id,work_order_item_id,order_no,customer,quantity,ship_date,status)
++     VALUES(dest_id,'SH-'||dest_id::text,job.work_order_id,job.work_order_item_id,job.order_no,job.customer,job.pass_quantity,(p_command->>'ship_date')::date,'Pending');
++   ELSIF destination='OUTSOURCE' THEN
++    IF coalesce(p_command->>'kind','') NOT IN ('MACHINING','HEAT_TREATMENT') THEN RAISE EXCEPTION '請選擇委外加工或委外熱處理'; END IF;
++    INSERT INTO public.outsource_orders(id,outsource_no,kind,source_job_id,batch_id,work_order_id,work_order_item_id,order_no,customer,product_name,material,quantity,supplier)
++     VALUES(dest_id,'OS-'||dest_id::text,p_command->>'kind',job.id,job.batch_id,job.work_order_id,job.work_order_item_id,job.order_no,job.customer,job.product_name,job.material,job.pass_quantity,trim(p_command->>'supplier'));
++   ELSE RAISE EXCEPTION '核可去向無效'; END IF;
++   UPDATE public.quality_workflow_jobs SET stage='RELEASED',destination=quality_workflow_command.destination,destination_id=dest_id WHERE id=job.id;
++  END IF;
++ ELSIF action='manufacture' THEN
++  SELECT * INTO parent FROM public.work_orders WHERE id=(p_command->>'work_order_id')::uuid FOR UPDATE;
++  IF NOT FOUND THEN RAISE EXCEPTION '找不到工單'; END IF;
++  item:=public.quality_order_item(parent,p_command->>'work_order_item_id');
++  IF (p_command->>'quantity')::numeric IS NULL OR (p_command->>'quantity')::numeric<>trunc((p_command->>'quantity')::numeric) THEN RAISE EXCEPTION '委外數量須為正整數'; END IF;
++  qty:=(p_command->>'quantity')::integer;
++  SELECT coalesce(sum(quantity),0) INTO used FROM public.outsource_orders WHERE kind='MANUFACTURING' AND work_order_id=parent.id AND work_order_item_id=item->>'id';
++  used:=used+coalesce((SELECT sum(quantity_planned) FROM public.molding_batches WHERE work_order_id=parent.id AND coalesce(work_order_item_id,'legacy')=item->>'id'),0);
++  IF qty<=0 OR used+qty>(item->>'quantity')::numeric THEN RAISE EXCEPTION '超過工單品項尚未安排廠內或委外製造的數量'; END IF;
++  dest_id:=gen_random_uuid();
++  INSERT INTO public.outsource_orders(id,outsource_no,kind,work_order_id,work_order_item_id,order_no,customer,product_name,material,quantity,supplier)
++   VALUES(dest_id,'OS-'||dest_id::text,'MANUFACTURING',parent.id,item->>'id',parent.order_no,parent.customer,item->>'product_name',item->>'material',qty,trim(p_command->>'supplier'));
++ ELSIF action='return' THEN
++  UPDATE public.outsource_orders SET status='RETURNED',returned_at=now() WHERE id=(p_command->>'outsource_id')::uuid AND status='SENT' RETURNING id INTO dest_id;
++  IF dest_id IS NULL THEN RAISE EXCEPTION '委外單已回廠或不存在，請重新讀取'; END IF;
++ ELSE RAISE EXCEPTION '不支援的操作'; END IF;
++ response:=jsonb_build_object('id',dest_id);
++ INSERT INTO public.quality_workflow_requests(id,command,response) VALUES(p_request_id,p_command,response);
++ RETURN response;
++END; $$;
++REVOKE ALL ON FUNCTION public.quality_order_item(public.work_orders,text), public.quality_workflow_sources(), public.read_quality_workflow(), public.quality_workflow_command(uuid,jsonb) FROM PUBLIC,anon,authenticated;
++-- 由審核者另外配置執行權限及RLS；此檔不建立預設允許政策。
++COMMIT;

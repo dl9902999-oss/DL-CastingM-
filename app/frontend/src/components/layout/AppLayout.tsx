@@ -40,6 +40,7 @@ const navItems: NavItem[] = [
   { label: '開工造模', path: '/molding', icon: <Layers className="w-5 h-5" />, roles: ['Admin', 'Production'] },
   { label: '熔解管理', path: '/melting-management', icon: <Flame className="w-5 h-5" />, roles: ['Admin', 'Production'] },
   { label: '品質檢驗', path: '/quality', icon: <CheckCircle className="w-5 h-5" />, roles: ['Admin', 'QC'] },
+  { label: '委外製程', path: '/outsourcing', icon: <Factory className="w-5 h-5" />, roles: ['Admin', 'Production', 'QC'] },
   { label: '入庫', path: '/warehouse', icon: <Warehouse className="w-5 h-5" />, roles: ['Admin', 'Warehouse'] },
   { label: '出貨', path: '/shipment', icon: <Truck className="w-5 h-5" />, roles: ['Admin', 'Warehouse'] },
   { label: '模具管理', path: '/mold-management', icon: <Box className="w-5 h-5" />, roles: ['Admin', 'Production'] },

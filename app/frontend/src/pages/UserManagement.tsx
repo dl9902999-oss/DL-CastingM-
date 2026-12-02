@@ -29,6 +29,7 @@ const PERMISSION_ITEMS = [
   { path: '/molding', label: '開工造模' },
   { path: '/melting-management', label: '熔解管理' },
   { path: '/quality', label: '品質檢驗' },
+  { path: '/outsourcing', label: '委外製程' },
   { path: '/warehouse', label: '入庫' },
   { path: '/shipment', label: '出貨' },
   { path: '/traceability', label: '生產追溯' },

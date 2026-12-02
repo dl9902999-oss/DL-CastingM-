@@ -1,0 +1,9 @@
+[
+  {
+    "path": "src/pages/Shipment.tsx",
+    "bytes": 15513,
+    "sha256": "91f92d27a7081bc8b8469ddc56338b04ed1aab85caae626caef7c3fce961ce64",
+    "before_bytes": 15098,
+    "before_sha256": "a234ccb09a4cdb94884a123237aaddc73f77fd72569c31131c254e7c84c4ea09"
+  }
+]

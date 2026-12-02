@@ -1,0 +1,74 @@
+[
+  {
+    "path": "QUALITY_WORKFLOW_HANDOFF.md",
+    "status": "added",
+    "bytes": 3911,
+    "sha256": "709ef89103b01291c80da807dd3695da547a1978f5b04d0eb828dcc7ad46a94e"
+  },
+  {
+    "path": "scripts/verify-quality-workflow.mjs",
+    "status": "added",
+    "bytes": 5671,
+    "sha256": "67cc23ea1979321c99eccb93fa9250923629090e2c54367dfae724bc4b38918f"
+  },
+  {
+    "path": "src/App.tsx",
+    "status": "modified",
+    "bytes": 4698,
+    "sha256": "8f3a74a0b29e09a41a2b1b5d027b1a4b5b2505de841ad2a5e3677ac2454b15f5"
+  },
+  {
+    "path": "src/components/QualityWorkflowBoard.tsx",
+    "status": "added",
+    "bytes": 9570,
+    "sha256": "e07ca59cc98300a154ca855e3717c16484b4cd568a544f315f1f9b350644df72"
+  },
+  {
+    "path": "src/components/layout/AppLayout.tsx",
+    "status": "modified",
+    "bytes": 7744,
+    "sha256": "db68ade07d0ac6a3d2a9406436ae28c63681add9c0fb625613a0c2cf7e9e4191"
+  },
+  {
+    "path": "src/hooks/useQualityWorkflow.ts",
+    "status": "added",
+    "bytes": 2717,
+    "sha256": "595b60b2bae5ae1efb413f2452c144157145ad2fe5afbf7e46be6a3cd7e8a7a7"
+  },
+  {
+    "path": "src/lib/pageAccess.ts",
+    "status": "modified",
+    "bytes": 1670,
+    "sha256": "7d56af7cb040e76718edb7c9e16dcdf8ec92d3ddb575e29f125ae21382afe369"
+  },
+  {
+    "path": "src/lib/qualityWorkflow.ts",
+    "status": "added",
+    "bytes": 3562,
+    "sha256": "6e18f481fd1d2c01cf6d46c05c63ee3a0c1cb87c78a2a9ab16195246f452b96e"
+  },
+  {
+    "path": "src/pages/Outsourcing.tsx",
+    "status": "added",
+    "bytes": 8154,
+    "sha256": "f2439372185a944451aa75c0e31d55bbe3f9dfe8239b665617258ea96b5687f5"
+  },
+  {
+    "path": "src/pages/Quality.tsx",
+    "status": "modified",
+    "bytes": 102900,
+    "sha256": "bd8782ffc0550958a0f82c180046943be5227f009ec15b493a2a811380ca42d4"
+  },
+  {
+    "path": "src/pages/UserManagement.tsx",
+    "status": "modified",
+    "bytes": 18624,
+    "sha256": "e4660041371baa44c615b50fe663af88b3cff00bea11317c835ce8b0e499643a"
+  },
+  {
+    "path": "supabase_quality_workflow.sql",
+    "status": "added",
+    "bytes": 14849,
+    "sha256": "4ee164f057ba1641e621d6e21156bf7b5e925c1aa546d97e64a5ee58e86d4dc1"
+  }
+]
