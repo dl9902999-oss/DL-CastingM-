@@ -16,7 +16,10 @@ CREATE TABLE public.quality_workflow_jobs (
  work_order_item_id text NOT NULL,
  order_no text NOT NULL, customer text NOT NULL, product_name text NOT NULL, material text NOT NULL,
  quantity integer NOT NULL CHECK (quantity>0),
- stage text NOT NULL DEFAULT 'IN_PROGRESS' CHECK (stage IN ('IN_PROGRESS','COMPLETED','RELEASED')),
+ stage text NOT NULL DEFAULT 'IN_PROGRESS' CHECK (stage IN ('IN_PROGRESS','COMPLETED','APPROVED','RELEASED')),
+ draft jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(draft)='object'),
+ draft_updated_at timestamptz,
+ approved_at timestamptz,
  inspection_id uuid UNIQUE REFERENCES public.quality_inspections(id),
  pass_quantity integer NOT NULL DEFAULT 0 CHECK (pass_quantity>=0 AND pass_quantity<=quantity),
  result text CHECK (result IN ('PASS','FAIL','CONDITIONAL')),
@@ -94,6 +97,7 @@ BEGIN
   RAISE EXCEPTION '品質／委外流程未啟用：尚未完成存取授權';
  END IF;
  RETURN jsonb_build_object(
+  'contract_version',2,
   'sources',public.quality_workflow_sources(),
   'jobs',coalesce((SELECT jsonb_agg(to_jsonb(j) ORDER BY j.created_at DESC) FROM public.quality_workflow_jobs j),'[]'::jsonb),
   'outsourcing',coalesce((SELECT jsonb_agg(to_jsonb(o) ORDER BY o.created_at DESC) FROM public.outsource_orders o),'[]'::jsonb),
@@ -129,12 +133,26 @@ BEGIN
   VALUES(source->>'source_kind',(source->>'source_id')::uuid,source->>'source_no',(source->>'batch_id')::uuid,(source->>'work_order_id')::uuid,
    source->>'work_order_item_id',coalesce(source->>'order_no',''),coalesce(source->>'customer',''),coalesce(source->>'product_name',''),coalesce(source->>'material',''),(source->>'quantity')::integer)
   RETURNING id INTO dest_id;
- ELSIF action IN ('complete','release') THEN
+ ELSIF action IN ('save_draft','complete','approve','release') THEN
   SELECT * INTO job FROM public.quality_workflow_jobs WHERE id=(p_command->>'job_id')::uuid FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION '找不到檢驗工作'; END IF;
-  required_stage:=CASE WHEN action='complete' THEN 'IN_PROGRESS' ELSE 'COMPLETED' END;
+  required_stage:=CASE WHEN action IN ('save_draft','complete') THEN 'IN_PROGRESS' WHEN action='approve' THEN 'COMPLETED' ELSE 'APPROVED' END;
   IF job.stage<>required_stage THEN RAISE EXCEPTION '檢驗狀態已變更，請重新讀取，勿重複產單'; END IF;
-  IF action='complete' THEN
+  IF action='save_draft' THEN
+   payload:=p_command->'draft';
+   IF jsonb_typeof(payload) IS DISTINCT FROM 'object' THEN RAISE EXCEPTION '檢驗草稿格式無效'; END IF;
+   IF jsonb_typeof(payload->'item_results') IS DISTINCT FROM 'array'
+    OR jsonb_typeof(payload->'attachments') IS DISTINCT FROM 'array' THEN RAISE EXCEPTION '檢驗項目或照片格式無效'; END IF;
+   IF (payload->>'pass_quantity')::numeric IS NULL OR (payload->>'pass_quantity')::numeric<>trunc((payload->>'pass_quantity')::numeric)
+    OR (payload->>'pass_quantity')::numeric<0 OR (payload->>'pass_quantity')::numeric>job.quantity THEN RAISE EXCEPTION '合格數量無效'; END IF;
+   UPDATE public.quality_workflow_jobs SET draft=payload,draft_updated_at=now() WHERE id=job.id;
+   dest_id:=job.id;
+  ELSIF action='approve' THEN
+   IF job.result IS NULL OR job.result NOT IN ('PASS','CONDITIONAL') OR job.pass_quantity<=0 THEN RAISE EXCEPTION '僅合格或條件放行且有合格數量可核可'; END IF;
+   -- 核可僅移轉狀態，不建立任何入庫、出貨或委外單。
+   UPDATE public.quality_workflow_jobs SET stage='APPROVED',approved_at=now() WHERE id=job.id;
+   dest_id:=job.id;
+  ELSIF action='complete' THEN
    payload:=p_command->'inspection';
    IF jsonb_typeof(payload)<>'object' OR coalesce(trim(payload->>'inspector'),'')='' THEN RAISE EXCEPTION '請填寫檢驗員'; END IF;
    IF (payload->>'inspected_quantity')::numeric IS DISTINCT FROM job.quantity::numeric THEN RAISE EXCEPTION '檢驗數量須與來源一致'; END IF;
@@ -153,7 +171,7 @@ BEGIN
     job.work_order_id,job.order_no,job.customer,job.product_name,job.material,coalesce(payload->>'heat_no',''),current_date,payload->>'inspector',result,
     job.quantity,passed,defects,round(passed::numeric/job.quantity*100,2),coalesce(payload->>'sampling_method','全檢'),payload->'item_results','[]',
     ARRAY(SELECT jsonb_array_elements_text(coalesce(payload->'attachments','[]'::jsonb))),coalesce(payload->>'remarks',''));
-   UPDATE public.quality_workflow_jobs SET stage='COMPLETED',inspection_id=dest_id,pass_quantity=passed WHERE id=job.id;
+   UPDATE public.quality_workflow_jobs SET stage='COMPLETED',inspection_id=dest_id,pass_quantity=passed,draft='{}'::jsonb WHERE id=job.id;
    -- 避免欄位／變數同名歧義：以新增檢驗紀錄的結果為準。
    UPDATE public.quality_workflow_jobs j SET result=i.result FROM public.quality_inspections i WHERE j.id=job.id AND i.id=dest_id;
   ELSE

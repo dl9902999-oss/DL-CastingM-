@@ -416,13 +416,15 @@ export default function Quality() {
     setWorkflowJob(job);
     setEditingInspectionId(null);
     const type: InspectionType = job.source_kind === 'CASTING' ? 'CASTING' : 'OUTSOURCE';
+    const draft = job.draft;
     setInspForm({ type, batch_id: job.batch_id || '', batch_no: job.source_no,
       work_order_id: job.work_order_id, order_no: job.order_no, customer: job.customer,
-      product_name: job.product_name, material: job.material, heat_no: '', inspector: '',
-      inspected_quantity: job.quantity, pass_quantity: job.quantity, sampling_method: '全檢', remarks: '',
+      product_name: job.product_name, material: job.material, heat_no: draft.heat_no ?? '', inspector: draft.inspector ?? '',
+      inspected_quantity: job.quantity, pass_quantity: draft.pass_quantity ?? job.quantity,
+      sampling_method: draft.sampling_method ?? '全檢', remarks: draft.remarks ?? '',
     });
-    setItemResults(getInspectionItems(type).map(item => ({ item, result: 'OK' as const })));
-    setPhotos([]);
+    setItemResults(draft.item_results ?? getInspectionItems(type).map(item => ({ item, result: 'OK' as const })));
+    setPhotos(draft.attachments ?? []);
     setShowInspectionDialog(true);
   };
 
@@ -552,8 +554,28 @@ export default function Quality() {
   };
 
   // Submit inspection
+  const saveWorkflowDraft = async () => {
+    if (!workflowJob || submitting || workflow.busy || photoUploading) return;
+    if (!Number.isInteger(inspForm.pass_quantity) || inspForm.pass_quantity < 0 || inspForm.pass_quantity > workflowJob.quantity) {
+      toast({ title: '合格數量須為有效整數且不可超過來源數量。', variant: 'destructive' });
+      return;
+    }
+    await workflow.execute({ action: 'save_draft', job_id: workflowJob.id, draft: {
+      heat_no: inspForm.heat_no, inspector: inspForm.inspector, pass_quantity: inspForm.pass_quantity,
+      sampling_method: inspForm.sampling_method, remarks: inspForm.remarks,
+      item_results: itemResults, attachments: photos,
+    } }, '檢驗進度已保存，可從檢驗中繼續填寫', () => {
+      setShowInspectionDialog(false);
+      setWorkflowJob(null);
+    });
+  };
+
   const submitInspection = async () => {
-    if (submitting || workflow.busy) return;
+    if (submitting || workflow.busy || photoUploading) return;
+    if (!inspForm.inspector.trim()) {
+      toast({ title: '完成檢驗前請填寫檢驗員；尚未填完可先儲存進度。', variant: 'destructive' });
+      return;
+    }
     if (!Number.isInteger(inspForm.inspected_quantity) || !Number.isInteger(inspForm.pass_quantity)
       || inspForm.inspected_quantity <= 0 || inspForm.pass_quantity < 0 || inspForm.pass_quantity > inspForm.inspected_quantity) {
       toast({ title: '請確認檢驗與合格數量為有效整數，合格數不可超過檢驗數。', variant: 'destructive' });
@@ -637,7 +659,7 @@ export default function Quality() {
   // 開啟放行處置對話框（僅合格／條件放行之檢驗紀錄可使用）
   const openRelease = (insp: QualityInspection, mode: 'WAREHOUSE' | 'SHIPMENT') => {
     if (isWorkflowInspection(insp.id)) {
-      toast({ title: '請從「檢驗完成・待核可」選擇去向，避免重複產單。' });
+      toast({ title: '請先核可檢驗，再從「已核可」清單選擇去向，避免重複產單。' });
       setActiveTab('workflow');
       return;
     }
@@ -1314,7 +1336,7 @@ export default function Quality() {
       </Tabs>
 
       {/* New Inspection Dialog */}
-      <Dialog open={showInspectionDialog} onOpenChange={open => { if (!workflow.busy && !submitting) { setShowInspectionDialog(open); if (!open) setWorkflowJob(null); } }}>
+      <Dialog open={showInspectionDialog} onOpenChange={open => { if (!workflow.busy && !submitting && !photoUploading) { setShowInspectionDialog(open); if (!open) setWorkflowJob(null); } }}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto bg-slate-800 border-slate-700">
           <DialogHeader>
             <DialogTitle className="text-slate-100">
@@ -1322,7 +1344,8 @@ export default function Quality() {
             </DialogTitle>
           </DialogHeader>
 
-          <div className="space-y-4">
+          {workflowJob && <p className="text-sm text-amber-200">照片與數據可先「儲存檢驗進度」，下次繼續填寫；「完成檢驗」才會移入待核可。關閉不會自動保存本次修改。</p>}
+          <fieldset disabled={submitting || workflow.busy || photoUploading} className="space-y-4">
             {/* Batch Selection */}
             <div className="grid grid-cols-2 gap-4">
               <div>
@@ -1589,13 +1612,14 @@ export default function Quality() {
                 rows={2}
               />
             </div>
-          </div>
+          </fieldset>
 
           <DialogFooter>
-            <Button variant="outline" disabled={submitting || workflow.busy} onClick={() => { setShowInspectionDialog(false); setWorkflowJob(null); }}>取消</Button>
-            <Button onClick={submitInspection} disabled={(!workflowJob && !inspForm.batch_id) || !inspForm.inspector.trim() || submitting || workflow.busy || (!!workflowJob && (!!workflow.error || workflow.loading))}>
-              {submitting && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
-              {editingInspectionId ? '儲存修改' : '提交檢驗'}
+            <Button variant="outline" disabled={submitting || workflow.busy || photoUploading} onClick={() => { setShowInspectionDialog(false); setWorkflowJob(null); }}>取消</Button>
+            {workflowJob && <Button onClick={() => void saveWorkflowDraft()} disabled={submitting || workflow.busy || photoUploading || !!workflow.error || workflow.loading} className="bg-blue-600 text-white hover:bg-blue-500">儲存檢驗進度</Button>}
+            <Button onClick={submitInspection} disabled={(!workflowJob && !inspForm.batch_id) || !inspForm.inspector.trim() || submitting || workflow.busy || photoUploading || (!!workflowJob && (!!workflow.error || workflow.loading))}>
+              {(submitting || workflow.busy) && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
+              {workflowJob ? '完成檢驗' : editingInspectionId ? '儲存修改' : '提交檢驗'}
             </Button>
           </DialogFooter>
         </DialogContent>

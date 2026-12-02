@@ -1,0 +1,9 @@
+{
+  "src/lib/qualityWorkflow.ts": "6e18f481fd1d2c01cf6d46c05c63ee3a0c1cb87c78a2a9ab16195246f452b96e",
+  "src/components/QualityWorkflowBoard.tsx": "e07ca59cc98300a154ca855e3717c16484b4cd568a544f315f1f9b350644df72",
+  "src/pages/Quality.tsx": "bd8782ffc0550958a0f82c180046943be5227f009ec15b493a2a811380ca42d4",
+  "src/hooks/useQualityWorkflow.ts": "595b60b2bae5ae1efb413f2452c144157145ad2fe5afbf7e46be6a3cd7e8a7a7",
+  "supabase_quality_workflow.sql": "4ee164f057ba1641e621d6e21156bf7b5e925c1aa546d97e64a5ee58e86d4dc1",
+  "scripts/verify-quality-workflow.mjs": "67cc23ea1979321c99eccb93fa9250923629090e2c54367dfae724bc4b38918f",
+  "QUALITY_WORKFLOW_HANDOFF.md": "709ef89103b01291c80da807dd3695da547a1978f5b04d0eb828dcc7ad46a94e"
+}

@@ -6,16 +6,22 @@
 未取得資料庫變更授權，因此沒有自動新增 RLS 政策或給予存取權限。新的流程在缺少 RPC／權限時會提示尚未啟用，並停用提交；不使用假資料、不降級為本機成功或背景同步。
 
 ## 功能與契約
-- 品質檢驗預設顯示工作流程；待檢驗分為「已澆注」與「委外製程」。
+- 品質檢驗預設顯示「待檢驗／檢驗中／檢驗完成（待核可）／已核可」四份清單。
 - 已澆注來源為已保存的 melt_pourings，依造模批次彙總選取數量；不要求逐件澆注重量大於零。
-- 開始檢驗建立工作；填寫完成後建立既有 quality_inspections 明細並移入完成待核可。
-- 合格／條件放行且有合格數量時，可核可轉入庫、出貨或委外加工／熱處理。每筆工作以整筆合格數量選擇一個去向。
+- 待檢驗分為「已澆注」與「委外回廠」，清楚分開顯示來源。
+- 開始檢驗建立 IN_PROGRESS 工作；save_draft 保存照片、檢驗員、合格數、量測項目／標準值／備註等，不要求檢驗員已填完、不計算最終結果、不建立檢驗明細。儲存成功關閉表單，重新開啟回填草稿；完成前仍留在「檢驗中」。
+- complete 才建立 quality_inspections 明細並移入 COMPLETED「檢驗完成（待核可）」。沿用既有合格／條件放行／不合格計算規則。
+- approve 是獨立命令，只將合格／條件放行且有合格數量的工作移入 APPROVED「已核可」，記錄 approved_at，不建立任何去向單據。
+- 「已核可」清單同時包含 APPROVED（待選去向）與 RELEASED（已處置）。只有 APPROVED 可以 release，整筆合格數量選擇委外加工／熱處理、入庫或直接出貨；取消去向選擇不影響已核可狀態，已處置不提供重複產單按鈕。
+- read_quality_workflow 必須回傳 contract_version=2；缺少或舊版本會阻擋操作，避免前端誤用舊版核可即產單的契約。
 - 委外製造直接選取工單品項，無需造模批次；目前回廠採整筆登記。所有委外回廠都需再次進入待檢驗。
 - 舊檢驗紀錄保留；已有歷史鑄件檢驗的批次不自動重建新待檢工作，避免重複檢驗。新流程明細使用 QWF- 前綴並禁止透過舊入口編輯／刪除／重複放行。
 - 新頁面路由 /outsourcing，導覽位於品質檢驗後。明確設定頁面權限的既有帳號不自動擴權；由管理員依既有權限流程配置。
 
 ## 資料庫審核門檻
-待審核檔：supabase_quality_workflow.sql；不得直接套用正式環境。
+待審核檔：supabase_quality_workflow.sql；不得直接套用正式環境。此為未部署的初始化草案，不是對既有表可重跑的升級檔；如果審核環境已裝舊版，須另行規劃保留資料的 ALTER／函式替換與舊 RELEASED 資料相容處理。
+
+新增欄位 draft（JSONB）、draft_updated_at、approved_at 及 APPROVED 狀態；草稿使用既有壓縮照片 data URL，沒有新增檔案上傳服務或本機成功降級。現階段不含多人同時編輯草稿的版本衝突合併，後保存的草稿覆蓋前稿；狀態鎖可拒絕已完成後的草稿寫入。
 
 1. 先對照實際 schema，包括 quality_inspections 的 type 約束名稱、melt_pourings.batch_id 類型、工單品項及既有觸發器。
 2. SQL 新增 quality_workflow_jobs、outsource_orders、quality_workflow_requests；函式均 SECURITY INVOKER，新表開啟 RLS 並預設撤銷客戶端權限。需要審核者按真實登入架構補齊 GRANT/RLS；本專案現有前端登入不能代替資料庫授權。
@@ -27,11 +33,13 @@
 8. read_quality_workflow 採整份快照，尚未做大量正式資料性能測試；本輪沒有變更既有 realtime 訂閱，可透過重新讀取取得最新狀態。
 
 ## 驗證結果
-- node scripts/verify-quality-workflow.mjs 通過：原始服務五類命令、雙來源去重、缺少支援拒絕、hook同ID重試／延遲連點／刷新失敗分離、頁面權限。
-- npx tsc -p tsconfig.app.json --noEmit、pnpm run lint、pnpm run build 通過。
-- 保留 Browserslist 過期與 bundle 大小警告。
-- 僅檢查可見登入頁，未登入、未操作正式資料；沒有驗證登入後版面或端到端資料庫流程。
+- 本輪 node scripts/verify-quality-workflow.mjs 通過：七類服務命令、版本阻擋、四清單歸類、原始表單草稿保存／續編／照片量測保留／失敗保留輸入／完成判定、核可及三去向分離、hook同ID重試／連點保護、頁面權限；SQL僅靜態檢查。
+- 本輪 npx tsc -p tsconfig.app.json --noEmit、pnpm run lint、pnpm run build 通過；測試容器重複宣告問題已修正後重新執行。
+- 既有 Browserslist 過期與 bundle 大小警告不屬本輪改動。
+- 不登入、不操作正式資料；資料庫交易與登入後完整流程尚未驗證。
 
 ## 備份
-/workspace/backups/quality-outsourcing-20261202T032324Z/before-change.tar.gz
+本輪：/workspace/backups/quality-four-stages-20261202T035327Z/before-change.tar.gz，7檔逐檔SHA256讀回一致。
+
+前輪：/workspace/backups/quality-outsourcing-20261202T032324Z/before-change.tar.gz
 206檔逐檔讀回驗證通過；原出貨頁刷新失敗修正與既有鎖檔／圖片保留。

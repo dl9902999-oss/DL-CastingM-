@@ -5,7 +5,10 @@ export type OutsourceKind = 'MACHINING' | 'HEAT_TREATMENT' | 'MANUFACTURING';
 export const outsourceLabels: Record<OutsourceKind, string> = {
   MACHINING: '委外加工', HEAT_TREATMENT: '委外熱處理', MANUFACTURING: '委外製造',
 };
-export type QualityStage = 'IN_PROGRESS' | 'COMPLETED' | 'RELEASED';
+export type QualityStage = 'IN_PROGRESS' | 'COMPLETED' | 'APPROVED' | 'RELEASED';
+export type QualityDraft = Partial<Pick<QualityInspection,
+  'heat_no' | 'inspector' | 'pass_quantity' | 'sampling_method' | 'remarks' | 'item_results' | 'attachments'>>;
+export type QualityJobList = 'progress' | 'completed' | 'approved';
 export interface QualitySource {
   source_kind: 'CASTING' | 'OUTSOURCE';
   source_id: string;
@@ -22,6 +25,9 @@ export interface QualitySource {
 export interface QualityJob extends QualitySource {
   id: string;
   stage: QualityStage;
+  draft: QualityDraft;
+  draft_updated_at: string | null;
+  approved_at: string | null;
   inspection_id: string | null;
   pass_quantity: number;
   result: 'PASS' | 'FAIL' | 'CONDITIONAL' | null;
@@ -40,6 +46,7 @@ export interface OutsourceOrder extends Omit<QualitySource, 'source_kind' | 'sou
   created_at: string;
 }
 export interface WorkflowSnapshot {
+  contract_version: 2;
   sources: QualitySource[];
   jobs: QualityJob[];
   outsourcing: OutsourceOrder[];
@@ -47,10 +54,18 @@ export interface WorkflowSnapshot {
 }
 export type WorkflowCommand =
   | { action: 'start'; source_kind: QualitySource['source_kind']; source_id: string }
+  | { action: 'save_draft'; job_id: string; draft: QualityDraft }
+  | { action: 'approve'; job_id: string }
   | { action: 'complete'; job_id: string; inspection: Partial<QualityInspection> }
   | { action: 'release'; job_id: string; destination: 'WAREHOUSE' | 'SHIPMENT' | 'OUTSOURCE'; location?: string; ship_date?: string; kind?: OutsourceKind; supplier?: string }
   | { action: 'manufacture'; work_order_id: string; work_order_item_id: string; quantity: number; supplier: string }
   | { action: 'return'; outsource_id: string };
+
+export function qualityJobsForList(jobs: QualityJob[], list: QualityJobList): QualityJob[] {
+  return jobs.filter(job => list === 'approved'
+    ? job.stage === 'APPROVED' || job.stage === 'RELEASED'
+    : job.stage === (list === 'progress' ? 'IN_PROGRESS' : 'COMPLETED'));
+}
 
 export function pendingQualitySources(snapshot: WorkflowSnapshot): QualitySource[] {
   const used = new Set(snapshot.jobs.map(job => `${job.source_kind}:${job.source_id}`));
@@ -68,6 +83,9 @@ export async function readQualityWorkflow(): Promise<WorkflowSnapshot> {
   if (error) throw workflowError(`${error.code || ''} ${error.message}`);
   if (!data || !['sources', 'jobs', 'outsourcing', 'orders'].every(key => Array.isArray(data[key]))) {
     throw new Error('品質／委外清單回應不完整，請重新讀取。');
+  }
+  if (data.contract_version !== 2) {
+    throw new Error('品質流程版本尚未更新，草稿保存與獨立核可尚未啟用；請由管理員審核新版資料庫支援。');
   }
   return data as WorkflowSnapshot;
 }

@@ -1,0 +1,30 @@
+{
+  "src/lib/qualityWorkflow.ts": {
+    "sha256": "8f9a508f93d64f743d777f5e1244597068d51cdf9b5a4c244aa4f775bb4e19ee",
+    "bytes": 4496
+  },
+  "src/components/QualityWorkflowBoard.tsx": {
+    "sha256": "f163b6295e83ca29581901bf5eea019013a8b8631fb9a6d1c54b44bdc46cdce9",
+    "bytes": 11866
+  },
+  "src/pages/Quality.tsx": {
+    "sha256": "f975f5c789643a754710b1f27daa81021c8ea5adc5a947f2c7bc57d58ea24b2e",
+    "bytes": 104790
+  },
+  "src/hooks/useQualityWorkflow.ts": {
+    "sha256": "595b60b2bae5ae1efb413f2452c144157145ad2fe5afbf7e46be6a3cd7e8a7a7",
+    "bytes": 2717
+  },
+  "supabase_quality_workflow.sql": {
+    "sha256": "a71594fcbe6388399e1b2f60906e99fcf14529934b2726aebc15cdf0c3de1667",
+    "bytes": 16299
+  },
+  "scripts/verify-quality-workflow.mjs": {
+    "sha256": "9304302d382ba2fc944e35a32310a631181ad184f7a65d0f0e877c4953a3f0fb",
+    "bytes": 12734
+  },
+  "QUALITY_WORKFLOW_HANDOFF.md": {
+    "sha256": "8a18710857a528b48488fbe6eab2b99eaca9fe52119c91a1bc6bbe680e503e2c",
+    "bytes": 5624
+  }
+}
