@@ -1,0 +1,22 @@
+[
+  {
+    "path": "app/frontend/scripts/verify-quality-workflow.mjs",
+    "bytes": 12980,
+    "sha256": "383a1dc70d789dc40e4c0ca1979c2dcbdb8221ef90bde16102c7974eb1863f5e"
+  },
+  {
+    "path": "app/frontend/src/components/QualityWorkflowBoard.tsx",
+    "bytes": 12325,
+    "sha256": "33bf1248cafe124f6567a4396405a642afe7d9287e5184ed3ab1a28306cf97b5"
+  },
+  {
+    "path": "app/frontend/src/hooks/useQualityWorkflow.ts",
+    "bytes": 7150,
+    "sha256": "56647bcd0a9c8998de2e3ac5c631ff2fd25e3d2ad4ca88d09041dabbe0c6bdaa"
+  },
+  {
+    "path": "app/frontend/scripts/verify-quality-request-retry.mjs",
+    "bytes": 8184,
+    "sha256": "9580c2430175ad00e1e6ef8f304cd1405687fef2b7049d7a22c944b296e34a26"
+  }
+]

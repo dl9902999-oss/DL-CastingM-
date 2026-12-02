@@ -1,0 +1,323 @@
+--- a/app/frontend/scripts/verify-quality-workflow.mjs
++++ b/app/frontend/scripts/verify-quality-workflow.mjs
+@@ -29,10 +29,11 @@
+ // 原始hook以隔離React狀態容器執行；沒有載入真Supabase、fetch或瀏覽器。
+ let slots=[],cursor=0,effects=[],messages=[],requests=[],readFails=false,writeFails=false,deferred=null,uuid=0;
+ const react={useState:initial=>{const i=cursor++;if(!(i in slots))slots[i]=initial;return[slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];},useRef:initial=>{const i=cursor++;if(!(i in slots))slots[i]={current:initial};return slots[i];},useCallback:fn=>fn,useEffect:fn=>effects.push(fn)};
+-const hooks=load('src/hooks/useQualityWorkflow.ts',{'react':react,'@/hooks/use-toast':{toast:m=>messages.push(m)},'@/lib/qualityWorkflow':{
++const retryStorage = new Map();
++const hooks=load('src/hooks/useQualityWorkflow.ts',{'react':react,'@/contexts/AuthContext':{useAuth:()=>({user:{id:'quality-test'}})},'@/hooks/use-toast':{toast:m=>messages.push(m)},'@/lib/qualityWorkflow':{
+  readQualityWorkflow:async()=>{if(readFails)throw Error('mock清單讀取失敗');return empty;},
+  runQualityCommand:async(command,id)=>{requests.push({command,id});if(deferred)await deferred;if(writeFails)throw Error('mock寫入失敗');return{id:'ok'};}
+-}},{crypto:{randomUUID:()=>`request-${++uuid}`}});
++}},{crypto:{randomUUID:()=>`request-${++uuid}`},localStorage:{getItem:key=>retryStorage.get(key)??null,setItem:(key,value)=>retryStorage.set(key,value),removeItem:key=>retryStorage.delete(key)}});
+ const render=()=>{cursor=0;effects=[];return hooks.useQualityWorkflow();};
+ let h=render();effects[0]();await new Promise(r=>setImmediate(r));h=render();assert.equal(h.loading,false);
+ const command={action:'return',outsource_id:'o'};
+--- a/app/frontend/src/components/QualityWorkflowBoard.tsx
++++ b/app/frontend/src/components/QualityWorkflowBoard.tsx
+@@ -8,10 +8,13 @@
+ 
+ export function WorkflowStatus({ workflow }: { workflow: QualityWorkflowController }) {
+   return <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-700 bg-zinc-800 p-3">
+-    <p role={workflow.error ? 'alert' : 'status'} className={workflow.error ? 'text-sm text-amber-300' : 'text-sm text-zinc-400'}>
++    <div className="space-y-2"><p role={workflow.error ? 'alert' : 'status'} className={workflow.error ? 'text-sm text-amber-300' : 'text-sm text-zinc-400'}>
+       {workflow.error || (workflow.loading ? '正在讀取最新流程…' : '操作保存成功後才更新清單；核可不會自動建立去向單據。')}
+-    </p>
+-    <Button disabled={workflow.busy || workflow.loading} onClick={() => void workflow.reload()} className="bg-zinc-700 text-white hover:bg-zinc-600"><RefreshCw className="mr-2 h-4 w-4" />重新讀取</Button>
++    </p>{workflow.pendingNotice && <p role="alert" className="text-sm text-amber-300">{workflow.pendingNotice}</p>}</div>
++    <div className="flex flex-wrap gap-2">
++      {workflow.pendingRequest && <Button disabled={workflow.busy || workflow.loading || !!workflow.error} onClick={() => void workflow.retryPending()} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">核對待確認請求（原內容重試）</Button>}
++      <Button disabled={workflow.busy || workflow.loading} onClick={() => void workflow.reload()} className="bg-zinc-700 text-white hover:bg-zinc-600"><RefreshCw className="mr-2 h-4 w-4" />重新讀取</Button>
++    </div>
+   </div>;
+ }
+ 
+--- a/app/frontend/src/hooks/useQualityWorkflow.ts
++++ b/app/frontend/src/hooks/useQualityWorkflow.ts
+@@ -1,18 +1,73 @@
+ import { useCallback, useEffect, useRef, useState } from 'react';
++import { useAuth } from '@/contexts/AuthContext';
+ import { toast } from '@/hooks/use-toast';
+ import { readQualityWorkflow, runQualityCommand, type WorkflowCommand, type WorkflowSnapshot } from '@/lib/qualityWorkflow';
+ 
++interface PendingRequest {
++  id: string;
++  key: string;
++  confirmed: boolean;
++}
++
++// 僅保存重試識別與原內容，不代表業務已成功，也不做背景送出。
++function readPending(storageKey: string): PendingRequest | null {
++  const raw = localStorage.getItem(storageKey);
++  if (raw === null) return null;
++  const record = JSON.parse(raw) as PendingRequest;
++  if (!record || typeof record.id !== 'string' || !record.id || typeof record.key !== 'string'
++    || typeof record.confirmed !== 'boolean') throw new Error('待確認請求紀錄損壞，請保留瀏覽器資料並由管理員核對，不可直接重建請求。');
++  const command = JSON.parse(record.key) as WorkflowCommand;
++  if (!command || !['start', 'save_draft', 'complete', 'approve', 'release', 'manufacture', 'return'].includes(command.action)) {
++    throw new Error('待確認請求內容無效，請保留資料並由管理員核對。');
++  }
++  return record;
++}
++
++function commandKey(command: WorkflowCommand): string {
++  return JSON.stringify(command, (_key, value: unknown) => {
++    if (value && typeof value === 'object' && !Array.isArray(value)) {
++      const object = value as Record<string, unknown>;
++      return Object.keys(object).sort().reduce<Record<string, unknown>>((sorted, key) => {
++        sorted[key] = object[key];
++        return sorted;
++      }, {});
++    }
++    return value;
++  });
++}
++
+ export function useQualityWorkflow(trigger?: unknown) {
++  const { user } = useAuth();
++  const storageKey = user?.id ? `quality-workflow:pending:v1:${user.id}` : null;
+   const [snapshot, setSnapshot] = useState<WorkflowSnapshot | null>(null);
+   const [error, setError] = useState('');
+   const [busy, setBusy] = useState(false);
+   const [loading, setLoading] = useState(true);
++  const [pendingRequest, setPendingRequest] = useState(false);
++  const [pendingNotice, setPendingNotice] = useState('');
+   const lock = useRef(false);
+-  const request = useRef<{ key: string; id: string } | null>(null);
+   const generation = useRef(0);
++  const mounted = useRef(true);
++  const currentOwner = useRef(storageKey);
++  currentOwner.current = storageKey;
++
++  const syncPending = useCallback(() => {
++    try {
++      const pending = storageKey ? readPending(storageKey) : null;
++      setPendingRequest(!!pending);
++      setPendingNotice(pending ? pending.confirmed
++        ? '上一筆已確認完成，但本機重試紀錄尚未清理；請按下「核對待確認請求」，勿重新建單。'
++        : '上一筆操作結果尚未確認。重新讀取清單不代表成功；請以保存的原請求重試，勿更換內容。' : '');
++    } catch {
++      setPendingRequest(true);
++      setPendingNotice('無法讀取待確認請求紀錄，已阻止新請求；請保留瀏覽器資料並由管理員核對。');
++    }
++  }, [storageKey]);
++
+   const reload = useCallback(async () => {
+     const version = ++generation.current;
+     setLoading(true);
++    syncPending();
+     try {
+       const data = await readQualityWorkflow();
+       if (version !== generation.current) return false;
+@@ -25,40 +80,82 @@
+     } finally {
+       if (version === generation.current) setLoading(false);
+     }
+-  }, []);
++  }, [syncPending]);
+   useEffect(() => {
++    mounted.current = true;
+     void reload();
+-    return () => { generation.current++; };
++    return () => { mounted.current = false; generation.current++; };
+   }, [reload, trigger]);
+ 
+   const execute = async (command: WorkflowCommand, message: string, onConfirmed?: () => void) => {
+-    if (lock.current || !snapshot || error || loading) return false;
++    if (lock.current || !snapshot || error || loading || !storageKey) return false;
+     lock.current = true;
+     setBusy(true);
++    const isCurrent = () => mounted.current && currentOwner.current === storageKey;
+     try {
+-      const key = JSON.stringify(command);
+-      if (request.current && request.current.key !== key) {
+-        throw new Error('上一筆操作尚未確認，請先以原內容重試或重新讀取核對，勿更換內容重送。');
++      const key = commandKey(command);
++      let request = readPending(storageKey);
++      if (request?.confirmed) {
++        throw new Error('上一筆已確認完成，請先核對並清理待確認紀錄，勿重複建單。');
+       }
+-      request.current ??= { key, id: crypto.randomUUID() };
+-      await runQualityCommand(command, request.current.id);
+-      request.current = null;
++      if (request && request.key !== key) {
++        throw new Error('上一筆操作尚未確認，只能以原內容及原請求識別碼重試；重新讀取清單不會解除此保護。');
++      }
++      request ??= { key, id: crypto.randomUUID(), confirmed: false };
++      localStorage.setItem(storageKey, JSON.stringify(request));
++      if (readPending(storageKey)?.id !== request.id) throw new Error('無法保存重試識別碼，未送出操作。');
++      syncPending();
++      await runQualityCommand(JSON.parse(request.key) as WorkflowCommand, request.id);
++      // 必須收到這一筆RPC的明確結果才清理；先留下確認標記，避免清理失敗後再建單。
++      let cleanupFailed = false;
++      try {
++        if (readPending(storageKey)?.id !== request.id) throw new Error('待確認紀錄已變更');
++        localStorage.setItem(storageKey, JSON.stringify({ ...request, confirmed: true }));
++        localStorage.removeItem(storageKey);
++      } catch {
++        cleanupFailed = true;
++      }
++      if (!isCurrent()) return true;
++      syncPending();
+       onConfirmed?.();
+       const refreshed = await reload();
+-      toast({ title: refreshed ? message : `${message}，但清單未更新`, description: refreshed ? undefined : '操作已完成，請勿重複送出；請重新讀取清單確認。' });
++      if (isCurrent()) toast({
++        title: refreshed ? message : `${message}，但清單未更新`,
++        description: cleanupFailed ? '操作已確認完成，但重試紀錄清理失敗；請核對待確認請求，勿重新建單。'
++          : refreshed ? undefined : '操作已完成，請勿重複送出；請重新讀取清單確認。',
++      });
+       return true;
+     } catch (err) {
+-      toast({ title: '操作未確認完成', description: err instanceof Error ? err.message : '請保留內容並重試。', variant: 'destructive' });
++      if (isCurrent()) {
++        syncPending();
++        toast({ title: '操作未確認完成', description: err instanceof Error ? err.message : '請保留內容並以原請求重試。', variant: 'destructive' });
++      }
+       return false;
+     } finally {
+       lock.current = false;
+-      setBusy(false);
++      if (isCurrent()) setBusy(false);
++    }
++  };
++
++  const retryPending = async () => {
++    if (lock.current || !storageKey || !snapshot || error || loading) return false;
++    try {
++      const request = readPending(storageKey);
++      if (!request) return false;
++      if (!request.confirmed) return await execute(JSON.parse(request.key) as WorkflowCommand, '原請求已確認完成');
++      localStorage.removeItem(storageKey);
++      syncPending();
++      await reload();
++      return true;
++    } catch (err) {
++      toast({ title: '待確認請求仍需核對', description: err instanceof Error ? err.message : '請保留瀏覽器資料。', variant: 'destructive' });
++      return false;
+     }
+   };
+   const reconcile = async () => {
+     if (lock.current) return;
+-    if (await reload()) request.current = null;
++    await reload();
+   };
+-  return { snapshot, error, busy, loading, reload: reconcile, execute };
++  return { snapshot, error, busy, loading, pendingRequest, pendingNotice, retryPending, reload: reconcile, execute };
+ }
+ export type QualityWorkflowController = ReturnType<typeof useQualityWorkflow>;
+--- /dev/null
++++ b/app/frontend/scripts/verify-quality-request-retry.mjs
+@@ -0,0 +1,111 @@
++import assert from 'node:assert/strict';
++import { readFileSync, writeFileSync } from 'node:fs';
++import vm from 'node:vm';
++import ts from 'typescript';
++
++const before = process.argv.includes('--before');
++const evidence = '/workspace/backups/night-20261203/';
++const code = ts.transpileModule(readFileSync('src/hooks/useQualityWorkflow.ts', 'utf8'), {
++  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
++}).outputText;
++const command = { action: 'manufacture', work_order_id: 'w', work_order_item_id: 'i', quantity: 2, supplier: '廠商' };
++const snapshot = { contract_version: 2, sources: [], jobs: [], outsourcing: [], orders: [] };
++let assertions = 0;
++const equal = (actual, expected, label) => { assert.equal(actual, expected, label); assertions++; };
++function harness() {
++  const storage = new Map(), committed = new Map(), calls = [], messages = [];
++  let owner = 'user-a', uuid = 0, lost = true, readFails = false, storageFails = false, removeFails = false, deferred;
++  const localStorage = {
++    getItem: key => { if (storageFails) throw Error('storage blocked'); return storage.get(key) ?? null; },
++    setItem: (key, value) => { if (storageFails) throw Error('storage blocked'); storage.set(key, value); },
++    removeItem: key => { if (removeFails) throw Error('remove blocked'); storage.delete(key); },
++  };
++  function mount() {
++    let slots = [], cursor = 0, effects = [], cleanup;
++    const react = {
++      useState: initial => { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
++      useRef: initial => { const i = cursor++; if (!(i in slots)) slots[i] = { current: initial }; return slots[i]; },
++      useCallback: fn => fn, useEffect: fn => effects.push(fn),
++    };
++    const deps = {
++      react,
++      '@/contexts/AuthContext': { useAuth: () => ({ user: owner ? { id: owner } : null }) },
++      '@/hooks/use-toast': { toast: message => messages.push(message) },
++      '@/lib/qualityWorkflow': {
++        readQualityWorkflow: async () => { if (readFails) throw Error('清單失敗'); return snapshot; },
++        runQualityCommand: async (value, id) => {
++          calls.push({ command: JSON.parse(JSON.stringify(value)), id });
++          const key = JSON.stringify(value);
++          if (committed.has(id)) assert.equal(committed.get(id), key);
++          else committed.set(id, key);
++          if (deferred) await deferred;
++          if (lost) throw Error('回覆遺失');
++          return { id: `order-${id}` };
++        },
++      },
++    };
++    const context = vm.createContext({ exports: {}, Error, console, localStorage, crypto: { randomUUID: () => `request-${++uuid}` }, require: name => { assert.ok(name in deps, name); return deps[name]; } });
++    vm.runInContext(code, context);
++    const render = () => { cursor = 0; effects = []; return context.exports.useQualityWorkflow(); };
++    return { render, async init() { render(); cleanup = effects[0](); await new Promise(resolve => setImmediate(resolve)); return render(); }, unmount() { cleanup?.(); } };
++  }
++  return { mount, storage, committed, calls, messages, setOwner: value => { owner = value; }, setLost: value => { lost = value; }, setReadFails: value => { readFails = value; }, setStorageFails: value => { storageFails = value; }, setRemoveFails: value => { removeFails = value; }, setDeferred: value => { deferred = value; } };
++}
++const output = [];
++for (const reopen of [false, true]) {
++  const env = harness(); let page = env.mount(), h = await page.init();
++  equal(await h.execute(command, '已建立'), false, '遺失回覆不可顯示成功');
++  const id = env.calls[0].id;
++  if (reopen) { page.unmount(); page = env.mount(); h = await page.init(); }
++  else { await h.reload(); h = page.render(); }
++  equal(env.messages.some(m => m.title === '已建立'), false, 'snapshot不等於請求成功');
++  env.setLost(false); await h.execute(command, '已建立');
++  equal(env.calls.at(-1).id === id, !before, '重試識別码');
++  equal(env.committed.size, before ? 2 : 1, '伺服器建單數');
++  output.push(`${reopen ? '卸載重開' : 'reload成功'}：${before ? '已重現重複建單' : '保留原ID，僅一張單'}，建單數=${env.committed.size}`);
++}
++if (!before) {
++  const env = harness(); let page = env.mount(), h = await page.init();
++  await h.execute(command, '已建立'); const id = env.calls[0].id;
++  await h.reload(); h = page.render();
++  equal(await h.execute({ ...command, quantity: 3 }, '已建立'), false, '異命令必須拒絕');
++  equal(env.calls.length, 1, '異命令不送RPC');
++  page.unmount(); page = env.mount(); h = await page.init();
++  equal(h.pendingRequest, true, '重開後顯示待確認');
++  equal(await h.execute({ ...command, supplier: '另一家' }, '已建立'), false, '重開也拒絕異命令');
++  env.setLost(false); equal(await h.retryPending(), true, '可直接重試已保存原內容');
++  equal(env.calls.at(-1).id, id, '恢復重試沿用ID'); equal(env.committed.size, 1, '沒有重複產單');
++  equal(env.storage.size, 0, '明確確認才清除持久請求');
++  h = page.render(); equal(h.pendingRequest, false, '確認後清除待確認提示');
++  env.setReadFails(true); let confirmed = false;
++  equal(await h.execute(command, '已建立', () => { confirmed = true; }), true, '成功後刷新失敗仍是確認成功');
++  equal(confirmed, true, '成功回呼'); equal(env.messages.at(-1).title, '已建立，但清單未更新', '不誤報提交失敗');
++  h = page.render(); const calls = env.calls.length; await h.execute(command, '已建立'); equal(env.calls.length, calls, '刷新失敗阻擋新寫');
++  env.setReadFails(false); await h.reload(); h = page.render();
++  env.setStorageFails(true); await h.execute(command, '已建立'); equal(env.calls.length, calls, '無法持久保存則不送RPC');
++  env.setStorageFails(false);
++  env.storage.set('quality-workflow:pending:v1:user-a', '{broken');
++  await h.execute(command, '已建立'); equal(env.calls.length, calls, '損壞記錄不可忽略而建立新ID');
++
++  const isolated = harness(); let p = isolated.mount(), c = await p.init(); await c.execute(command, '已建立');
++  const originalId = isolated.calls[0].id; p.unmount(); isolated.setOwner('user-b'); p = isolated.mount(); c = await p.init();
++  equal(c.pendingRequest, false, '不同帳號不載入原請求');
++  equal(await c.retryPending(), false, '不同帳號不能重試原請求'); equal(isolated.calls.length, 1, '沒有跨帳號RPC');
++  isolated.setOwner('user-a'); p.unmount(); p = isolated.mount(); c = await p.init(); isolated.setLost(false);
++  await c.retryPending(); equal(isolated.calls.at(-1).id, originalId, '回原帳號仍保留同ID');
++
++  const cleanup = harness(); cleanup.setLost(false); cleanup.setRemoveFails(true);
++  let q = cleanup.mount(), r = await q.init(); equal(await r.execute(command, '已建立'), true, '確認成功但清理失敗不可誤报提交失敗');
++  q.unmount(); q = cleanup.mount(); r = await q.init();
++  const cleanupCalls = cleanup.calls.length;
++  await r.execute(command, '已建立'); equal(cleanup.calls.length, cleanupCalls, '已確認但未清理時不可產生新請求');
++  cleanup.setRemoveFails(false); await r.retryPending(); equal(cleanup.calls.length, cleanupCalls, '清理已確認記錄不重送');
++
++  const delayed = harness(); delayed.setLost(false); const d = delayed.mount(); const dh = await d.init();
++  let release; delayed.setDeferred(new Promise(resolve => { release = resolve; }));
++  const first = dh.execute(command, '已建立'); await dh.execute(command, '已建立'); equal(delayed.calls.length, 1, '連點互斥'); release(); await first;
++  output.push('異命令、跨帳號、原內容恢復重試、成功後刷新失敗、儲存失敗／損壞、已確認清理失敗、連點保護皆通過。');
++}
++output.push(`斷言 ${assertions} 項通過；純隔離mock，未載入真Supabase、未使用fetch、未操作正式資料。`);
++writeFileSync(`${evidence}${before ? 'reproduction' : 'regression'}.txt`, output.join('\n') + '\n');
++console.log(output.join('\n'));

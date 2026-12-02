@@ -29,10 +29,11 @@ assert.equal(service.pendingQualitySources({...empty,sources,jobs:sources}).leng
 // 原始hook以隔離React狀態容器執行；沒有載入真Supabase、fetch或瀏覽器。
 let slots=[],cursor=0,effects=[],messages=[],requests=[],readFails=false,writeFails=false,deferred=null,uuid=0;
 const react={useState:initial=>{const i=cursor++;if(!(i in slots))slots[i]=initial;return[slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];},useRef:initial=>{const i=cursor++;if(!(i in slots))slots[i]={current:initial};return slots[i];},useCallback:fn=>fn,useEffect:fn=>effects.push(fn)};
-const hooks=load('src/hooks/useQualityWorkflow.ts',{'react':react,'@/hooks/use-toast':{toast:m=>messages.push(m)},'@/lib/qualityWorkflow':{
+const retryStorage = new Map();
+const hooks=load('src/hooks/useQualityWorkflow.ts',{'react':react,'@/contexts/AuthContext':{useAuth:()=>({user:{id:'quality-test'}})},'@/hooks/use-toast':{toast:m=>messages.push(m)},'@/lib/qualityWorkflow':{
  readQualityWorkflow:async()=>{if(readFails)throw Error('mock清單讀取失敗');return empty;},
  runQualityCommand:async(command,id)=>{requests.push({command,id});if(deferred)await deferred;if(writeFails)throw Error('mock寫入失敗');return{id:'ok'};}
-}},{crypto:{randomUUID:()=>`request-${++uuid}`}});
+}},{crypto:{randomUUID:()=>`request-${++uuid}`},localStorage:{getItem:key=>retryStorage.get(key)??null,setItem:(key,value)=>retryStorage.set(key,value),removeItem:key=>retryStorage.delete(key)}});
 const render=()=>{cursor=0;effects=[];return hooks.useQualityWorkflow();};
 let h=render();effects[0]();await new Promise(r=>setImmediate(r));h=render();assert.equal(h.loading,false);
 const command={action:'return',outsource_id:'o'};

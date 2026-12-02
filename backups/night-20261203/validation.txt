@@ -1,0 +1,47 @@
+reload成功：保留原ID，僅一張單，建單數=1
+卸載重開：保留原ID，僅一張單，建單數=1
+異命令、跨帳號、原內容恢復重試、成功後刷新失敗、儲存失敗／損壞、已確認清理失敗、連點保護皆通過。
+斷言 31 項通過；純隔離mock，未載入真Supabase、未使用fetch、未操作正式資料。
+通過：七類服務命令、版本阻擋、四清單歸類、原始表單草稿保存／續編／照片與量測保留／失敗保留輸入／完成判定、核可與三去向分離、hook同ID重試及連點保護、權限回歸。SQL僅靜態契約檢查，未執行資料庫交易。
+PASS: unauthenticated, role restrictions, explicit empty permissions, admin-only pages, unknown paths; wrong password, missing identity, disabled membership, success without password, network failure. Auth transport mocked; no live account created.
+npm notice
+npm notice New major version of npm available! 10.9.9 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+
+> shadcnui@ lint /workspace/app/frontend
+> eslint --quiet ./src
+
+
+> shadcnui@ build /workspace/app/frontend
+> vite build
+
+vite v5.4.21 building for production...
+transforming...
+Browserslist: browsers data (caniuse-lite) is 7 months old. Please run:
+  npx update-browserslist-db@latest
+  Why you should do it regularly: https://github.com/browserslist/update-db#readme
+✓ 2788 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                            1.86 kB │ gzip:     0.70 kB
+dist/blog/index.html                       3.70 kB │ gzip:     1.44 kB
+dist/assets/index-R8evSAzP.css           110.24 kB │ gzip:    17.96 kB
+dist/assets/react-vendor-DMFCsctM.js       0.03 kB │ gzip:     0.05 kB
+dist/assets/form-vendor-DMFCsctM.js        0.03 kB │ gzip:     0.05 kB
+dist/assets/router-vendor-DwZkyhgv.js     20.92 kB │ gzip:     7.80 kB
+dist/assets/query-vendor-AFOS8y55.js      28.27 kB │ gzip:     8.63 kB
+dist/assets/utils-vendor-BEVxzX-p.js      49.35 kB │ gzip:    13.14 kB
+dist/assets/blog-D6BFimpy.js             253.09 kB │ gzip:    82.46 kB
+dist/assets/ui-vendor-1Hm6UrjW.js        260.26 kB │ gzip:    83.86 kB
+dist/assets/index-CvmHnOGZ.js          3,697.75 kB │ gzip: 1,165.94 kB
+
+(!) Some chunks are larger than 1000 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 17.14s
+Prerendered 2 pages:
+  /
+  /blog/
