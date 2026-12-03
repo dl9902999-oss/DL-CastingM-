@@ -1,3 +1,6 @@
+import QualityWorkflowBoard from '@/components/QualityWorkflowBoard';
+import { useQualityWorkflow } from '@/hooks/useQualityWorkflow';
+import type { QualityJob } from '@/lib/qualityWorkflow';
 import { useState, useMemo, useEffect } from 'react';
 import { batchItem } from '@/lib/workOrderItems';
 import { useSyncTrigger } from '@/hooks/useSyncedData';
@@ -231,7 +234,8 @@ function getDispositionLabel(d: DefectDisposition): string {
 }
 
 export default function Quality() {
-  const [activeTab, setActiveTab] = useState(() => new URLSearchParams(window.location.search).get('tab') === 'capa' ? 'capa' : 'inspections');
+  const [activeTab, setActiveTab] = useState(() => new URLSearchParams(window.location.search).get('tab') === 'capa' ? 'capa' : 'workflow');
+  const [workflowJob, setWorkflowJob] = useState<QualityJob | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
   const [resultFilter, setResultFilter] = useState<string>('ALL');
@@ -308,6 +312,7 @@ export default function Quality() {
 
   // Data refresh - also triggered by real-time sync from other devices
   const syncTrigger = useSyncTrigger();
+  const workflow = useQualityWorkflow(syncTrigger);
   const [inspections, setInspections] = useState<any[]>([]);
   const [defectRecords, setDefectRecords] = useState<any[]>([]);
   const [capaRecords, setCapaRecords] = useState<any[]>([]);
@@ -332,12 +337,13 @@ export default function Quality() {
     setMeltingRecords(melt);
   };
 
-  const refresh = () => { loadAllData(); };
+  const refresh = () => { void loadAllData().catch(() => toast({ title: '檢驗紀錄清單未更新', description: '請重新讀取確認，勿重複送出已完成操作。', variant: 'destructive' })); };
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      await loadAllData();
+      try { await loadAllData(); }
+      catch { if (!cancelled) toast({ title: '檢驗紀錄讀取失敗，請重新整理確認', variant: 'destructive' }); }
     })();
     return () => { cancelled = true; };
   }, [syncTrigger]);
@@ -406,8 +412,44 @@ export default function Quality() {
     return sorted.filter(b => b.status === 'Completed' || b.id === inspForm.batch_id);
   }, [batches, inspForm.type, inspForm.batch_id]);
 
+  const openWorkflowInspection = (job: QualityJob) => {
+    setWorkflowJob(job);
+    setEditingInspectionId(null);
+    const type: InspectionType = job.source_kind === 'CASTING' ? 'CASTING' : 'OUTSOURCE';
+    const draft = job.draft;
+    setInspForm({ type, batch_id: job.batch_id || '', batch_no: job.source_no,
+      work_order_id: job.work_order_id, order_no: job.order_no, customer: job.customer,
+      product_name: job.product_name, material: job.material, heat_no: draft.heat_no ?? '', inspector: draft.inspector ?? '',
+      inspected_quantity: job.quantity, pass_quantity: draft.pass_quantity ?? job.quantity,
+      sampling_method: draft.sampling_method ?? '全檢', remarks: draft.remarks ?? '',
+    });
+    setItemResults(draft.item_results ?? getInspectionItems(type).map(item => ({ item, result: 'OK' as const })));
+    setPhotos(draft.attachments ?? []);
+    setShowInspectionDialog(true);
+  };
+
+  const viewWorkflowInspection = async (job: QualityJob) => {
+    try {
+      const rows = await getQualityInspections();
+      setInspections(rows);
+      const inspection = rows.find(row => row.id === job.inspection_id);
+      if (!inspection) throw new Error('找不到檢驗明細，請重新讀取確認。');
+      setSelectedInspection(inspection);
+      setShowDetailDialog(true);
+    } catch (err) {
+      toast({ title: '檢驗詳情讀取失敗', description: err instanceof Error ? err.message : '請稍後再試', variant: 'destructive' });
+    }
+  };
+
+  const isWorkflowInspection = (id: string) => inspections.some(row => row.id === id && row.inspection_no?.startsWith('QWF-')) || !!workflow.snapshot?.jobs.some(job => job.inspection_id === id);
+
   // 開啟編輯對話框：以既有紀錄回填表單、檢驗項目與照片
   const openEditInspection = (insp: QualityInspection) => {
+    if (isWorkflowInspection(insp.id)) {
+      toast({ title: '此紀錄由檢驗流程管理，請在流程清單查看或核可。' });
+      return;
+    }
+    setWorkflowJob(null);
     setEditingInspectionId(insp.id);
     setInspForm({
       type: insp.type,
@@ -512,7 +554,33 @@ export default function Quality() {
   };
 
   // Submit inspection
+  const saveWorkflowDraft = async () => {
+    if (!workflowJob || submitting || workflow.busy || photoUploading) return;
+    if (!Number.isInteger(inspForm.pass_quantity) || inspForm.pass_quantity < 0 || inspForm.pass_quantity > workflowJob.quantity) {
+      toast({ title: '合格數量須為有效整數且不可超過來源數量。', variant: 'destructive' });
+      return;
+    }
+    await workflow.execute({ action: 'save_draft', job_id: workflowJob.id, draft: {
+      heat_no: inspForm.heat_no, inspector: inspForm.inspector, pass_quantity: inspForm.pass_quantity,
+      sampling_method: inspForm.sampling_method, remarks: inspForm.remarks,
+      item_results: itemResults, attachments: photos,
+    } }, '檢驗進度已保存，可從檢驗中繼續填寫', () => {
+      setShowInspectionDialog(false);
+      setWorkflowJob(null);
+    });
+  };
+
   const submitInspection = async () => {
+    if (submitting || workflow.busy || photoUploading) return;
+    if (!inspForm.inspector.trim()) {
+      toast({ title: '完成檢驗前請填寫檢驗員；尚未填完可先儲存進度。', variant: 'destructive' });
+      return;
+    }
+    if (!Number.isInteger(inspForm.inspected_quantity) || !Number.isInteger(inspForm.pass_quantity)
+      || inspForm.inspected_quantity <= 0 || inspForm.pass_quantity < 0 || inspForm.pass_quantity > inspForm.inspected_quantity) {
+      toast({ title: '請確認檢驗與合格數量為有效整數，合格數不可超過檢驗數。', variant: 'destructive' });
+      return;
+    }
     // 濾除未填項目名稱的空白列；量測值／標準值／備註皆可不填
     const validItems = itemResults.filter(r => (r.item || '').trim() !== '');
     // PNG（部分不合格）／ANG（全部不合格）／舊值 NG 皆視為不合格項目；X 不計入
@@ -552,6 +620,15 @@ export default function Quality() {
       remarks: inspForm.remarks,
     };
 
+    if (workflowJob) {
+      await workflow.execute({ action: 'complete', job_id: workflowJob.id, inspection: payload }, '檢驗已完成，已移入待核可', () => {
+        setShowInspectionDialog(false);
+        setWorkflowJob(null);
+        setEditingInspectionId(null);
+      });
+      refresh();
+      return;
+    }
     setSubmitting(true);
     try {
       if (editingInspectionId) {
@@ -581,6 +658,11 @@ export default function Quality() {
 
   // 開啟放行處置對話框（僅合格／條件放行之檢驗紀錄可使用）
   const openRelease = (insp: QualityInspection, mode: 'WAREHOUSE' | 'SHIPMENT') => {
+    if (isWorkflowInspection(insp.id)) {
+      toast({ title: '請先核可檢驗，再從「已核可」清單選擇去向，避免重複產單。' });
+      setActiveTab('workflow');
+      return;
+    }
     setReleaseInspection(insp);
     setReleaseMode(mode);
     setReleaseForm({
@@ -793,6 +875,7 @@ export default function Quality() {
       {/* Main Tabs */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="bg-slate-800 border border-slate-700">
+          <TabsTrigger value="workflow" className="data-[state=active]:bg-slate-700">待檢驗／檢驗流程</TabsTrigger>
           <TabsTrigger value="inspections" className="data-[state=active]:bg-slate-700">
             <ClipboardCheck className="w-4 h-4 mr-1" />檢驗紀錄
           </TabsTrigger>
@@ -807,6 +890,7 @@ export default function Quality() {
           </TabsTrigger>
         </TabsList>
 
+        <TabsContent value="workflow"><QualityWorkflowBoard workflow={workflow} onInspect={openWorkflowInspection} onCompleted={job => void viewWorkflowInspection(job)} /></TabsContent>
         {/* Inspections Tab */}
         <TabsContent value="inspections" className="space-y-4">
           {/* Toolbar */}
@@ -843,14 +927,9 @@ export default function Quality() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex gap-2">
-              <Button size="sm" onClick={() => openNewInspection('CASTING')} className="bg-blue-600 hover:bg-blue-700">
-                <Plus className="w-4 h-4 mr-1" />鑄件檢驗
-              </Button>
-              <Button size="sm" onClick={() => openNewInspection('OUTSOURCE')} className="bg-purple-600 hover:bg-purple-700">
-                <Plus className="w-4 h-4 mr-1" />外包檢驗
-              </Button>
-            </div>
+            <Button size="sm" onClick={() => setActiveTab('workflow')} className="bg-blue-600 text-white hover:bg-blue-700">
+              <ClipboardCheck className="w-4 h-4 mr-1" />從待檢驗清單開始
+            </Button>
           </div>
 
           {/* Inspection List */}
@@ -911,12 +990,13 @@ export default function Quality() {
                                 size="sm"
                                 variant="ghost"
                                 title="編輯修改"
+                                disabled={isWorkflowInspection(insp.id)}
                                 className="text-blue-400 hover:text-blue-300"
                                 onClick={() => openEditInspection(insp)}
                               >
                                 <Pencil className="w-4 h-4" />
                               </Button>
-                              {(insp.result === 'PASS' || insp.result === 'CONDITIONAL') && (
+                              {!isWorkflowInspection(insp.id) && (insp.result === 'PASS' || insp.result === 'CONDITIONAL') && (
                                 <>
                                   <Button
                                     size="sm"
@@ -942,6 +1022,7 @@ export default function Quality() {
                                 size="sm"
                                 variant="ghost"
                                 title="刪除"
+                                disabled={isWorkflowInspection(insp.id)}
                                 className="text-red-400 hover:text-red-300"
                                 onClick={async () => { try { await deleteQualityInspection(insp.id); refresh(); } catch (e) { const m = e instanceof Error ? e.message : ''; console.error('[Quality] delete failed:', e); toast({ title: m.includes('policy') || m.includes('permission') ? '權限不足，刪除失敗' : '刪除失敗，請稍後再試', variant: 'destructive' }); } }}
                               >
@@ -1255,7 +1336,7 @@ export default function Quality() {
       </Tabs>
 
       {/* New Inspection Dialog */}
-      <Dialog open={showInspectionDialog} onOpenChange={setShowInspectionDialog}>
+      <Dialog open={showInspectionDialog} onOpenChange={open => { if (!workflow.busy && !submitting && !photoUploading) { setShowInspectionDialog(open); if (!open) setWorkflowJob(null); } }}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto bg-slate-800 border-slate-700">
           <DialogHeader>
             <DialogTitle className="text-slate-100">
@@ -1263,20 +1344,21 @@ export default function Quality() {
             </DialogTitle>
           </DialogHeader>
 
-          <div className="space-y-4">
+          {workflowJob && <p className="text-sm text-amber-200">照片與數據可先「儲存檢驗進度」，下次繼續填寫；「完成檢驗」才會移入待核可。關閉不會自動保存本次修改。</p>}
+          <fieldset disabled={submitting || workflow.busy || photoUploading} className="space-y-4">
             {/* Batch Selection */}
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <Label className="text-slate-300">
                   選擇批次{inspForm.type === 'CASTING' ? '（僅已完成造模批次）' : ''}
                 </Label>
-                <BatchCombobox
+                {workflowJob ? <div className="rounded border border-slate-600 bg-slate-700 p-3 text-sm text-slate-100"><p>{workflowJob.source_kind === 'CASTING' ? '已澆注來源' : '委外回廠來源'}：{workflowJob.source_no}</p><p className="mt-1 text-xs text-slate-300">{workflowJob.product_name} · {workflowJob.quantity} 件；來源與品項不可更換。</p></div> : <BatchCombobox
                   batches={selectableBatches}
                   value={inspForm.batch_id}
                   onSelect={selectBatch}
                   placeholder="選擇造模批次（可搜尋客戶／品名）"
                   emptyText={inspForm.type === 'CASTING' ? '查無已完成的造模批次' : '查無符合的造模批次'}
-                />
+                />}
                 {editingInspectionId && (
                   <p className="text-xs text-slate-400 mt-1">編輯模式：檢驗單號與建立時間保持不變</p>
                 )}
@@ -1343,6 +1425,7 @@ export default function Quality() {
                 <Input
                   type="number"
                   value={inspForm.inspected_quantity}
+                  disabled={!!workflowJob}
                   onChange={e => setInspForm(prev => ({ ...prev, inspected_quantity: Number(e.target.value) }))}
                   className="bg-slate-700 border-slate-600 text-slate-200"
                 />
@@ -1529,13 +1612,14 @@ export default function Quality() {
                 rows={2}
               />
             </div>
-          </div>
+          </fieldset>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowInspectionDialog(false)}>取消</Button>
-            <Button onClick={submitInspection} disabled={!inspForm.batch_id || !inspForm.inspector || submitting}>
-              {submitting && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
-              {editingInspectionId ? '儲存修改' : '提交檢驗'}
+            <Button variant="outline" disabled={submitting || workflow.busy || photoUploading} onClick={() => { setShowInspectionDialog(false); setWorkflowJob(null); }}>取消</Button>
+            {workflowJob && <Button onClick={() => void saveWorkflowDraft()} disabled={submitting || workflow.busy || photoUploading || !!workflow.error || workflow.loading} className="bg-blue-600 text-white hover:bg-blue-500">儲存檢驗進度</Button>}
+            <Button onClick={submitInspection} disabled={(!workflowJob && !inspForm.batch_id) || !inspForm.inspector.trim() || submitting || workflow.busy || photoUploading || (!!workflowJob && (!!workflow.error || workflow.loading))}>
+              {(submitting || workflow.busy) && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
+              {workflowJob ? '完成檢驗' : editingInspectionId ? '儲存修改' : '提交檢驗'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1763,11 +1847,12 @@ export default function Quality() {
                 <Button variant="outline" onClick={() => setShowDetailDialog(false)}>關閉</Button>
                 <Button
                   className="bg-blue-600 hover:bg-blue-700"
+                  disabled={isWorkflowInspection(selectedInspection.id)}
                   onClick={() => { setShowDetailDialog(false); openEditInspection(selectedInspection); }}
                 >
                   <Pencil className="w-4 h-4 mr-1" />編輯此紀錄
                 </Button>
-                {(selectedInspection.result === 'PASS' || selectedInspection.result === 'CONDITIONAL') && (
+                {!isWorkflowInspection(selectedInspection.id) && (selectedInspection.result === 'PASS' || selectedInspection.result === 'CONDITIONAL') && (
                   <>
                     <Button
                       className="bg-amber-600 hover:bg-amber-700"

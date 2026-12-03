@@ -8,6 +8,7 @@ const pageRoles: Record<string, UserRole[]> = {
   '/molding': ['Admin', 'Production'],
   '/melting-management': ['Admin', 'Production'],
   '/quality': ['Admin', 'QC'],
+  '/outsourcing': ['Admin', 'Production', 'QC'],
   '/warehouse': ['Admin', 'Warehouse'],
   '/shipment': ['Admin', 'Warehouse'],
   '/mold-management': ['Admin', 'Production'],

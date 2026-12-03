@@ -1,4 +1,4 @@
-import { batchItem } from '@/lib/workOrderItems';
+import { warehouseProduct, warehouseEdit } from '@/lib/warehouseEntry';
 import { useState, useEffect } from 'react';
 import AppLayout from '@/components/layout/AppLayout';
 import { useSyncTrigger } from '@/hooks/useSyncedData';
@@ -75,7 +75,8 @@ export default function WarehousePage() {
   };
 
   const handleSubmit = async () => {
-    if (!form.batch_id || !form.location.trim() || form.quantity <= 0) {
+    if (submitting) return;
+    if ((!editingId && !form.batch_id) || !form.location.trim() || !Number.isSafeInteger(form.quantity) || form.quantity <= 0) {
       toast({ title: '請填寫所有必要欄位', variant: 'destructive' });
       return;
     }
@@ -83,14 +84,13 @@ export default function WarehousePage() {
     setSubmitting(true);
     try {
       if (editingId) {
-        await dsUpdateWarehouseEntry(editingId, {
-          batch_id: form.batch_id,
-          batch_no: batch?.batch_no || '',
-          location: form.location.trim(),
-          quantity: form.quantity,
-        });
+        const entry = entries.find(row => row.id === editingId);
+        if (!entry) throw new Error('找不到入庫紀錄，請重新讀取');
+        const updated = await dsUpdateWarehouseEntry(editingId, warehouseEdit(entry, form, batches));
+        if (!updated) throw new Error('入庫紀錄未更新，請重新讀取');
         toast({ title: '入庫紀錄已更新' });
       } else {
+        if (!batch) throw new Error('請選擇有效批次');
         await dsCreateWarehouseEntry({
           batch_id: form.batch_id,
           batch_no: batch?.batch_no || '',
@@ -145,7 +145,7 @@ export default function WarehousePage() {
                       <Package className="w-5 h-5 text-blue-400 shrink-0" />
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-zinc-200 truncate">{entry.batch_no || '-'}</p>
-                        {(() => { const batch = batches.find(row => row.id === entry.batch_id); const item = batch ? batchItem(workOrders.find(order => order.id === batch.work_order_id), batch) : undefined; return <p className="text-xs text-zinc-300">{item?.product_name || batch?.product_name || '未關聯品項'} · 推估重量 {item ? `${(entry.quantity * item.estimated_weight).toLocaleString('zh-TW')} kg` : '無法計算'}</p>; })()}
+                        {(() => { const product = warehouseProduct(entry, batches, workOrders); return <p className="text-xs text-zinc-300">{product.name} · 推估重量 {product.weight !== null ? `${product.weight.toLocaleString('zh-TW')} kg` : '無法計算'}</p>; })()}
                         <p className="text-xs text-zinc-400">
                           庫位: {entry.location || '-'}
                           {entry.created_at && (
@@ -198,7 +198,9 @@ export default function WarehousePage() {
             <div className="space-y-3">
               <div>
                 <Label className="text-zinc-300">批次</Label>
-                <Select value={form.batch_id} onValueChange={val => setForm({ ...form, batch_id: val })}>
+                {editingId && entries.some(row => row.id === editingId && (!row.batch_id || row.quality_job_id)) ? (
+                  <p className="text-sm text-zinc-200">{entries.find(row => row.id === editingId)?.batch_no || '委外來源（無造模批次）'}</p>
+                ) : <Select value={form.batch_id} onValueChange={val => setForm({ ...form, batch_id: val })}>
                   <SelectTrigger className="bg-zinc-700 border-zinc-600 text-zinc-100">
                     <SelectValue placeholder="選擇批次" />
                   </SelectTrigger>
@@ -207,7 +209,7 @@ export default function WarehousePage() {
                       <SelectItem key={b.id} value={b.id}>{b.batch_no} · {b.product_name}</SelectItem>
                     ))}
                   </SelectContent>
-                </Select>
+                </Select>}
               </div>
               <div>
                 <Label className="text-zinc-300">庫位</Label>

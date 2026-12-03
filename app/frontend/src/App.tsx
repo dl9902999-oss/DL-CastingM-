@@ -11,6 +11,7 @@ import Dashboard from '@/pages/Dashboard';
 import WorkOrders from '@/pages/WorkOrders';
 import Molding from '@/pages/Molding';
 import MeltingManagement from '@/pages/MeltingManagement';
+import Outsourcing from '@/pages/Outsourcing';
 import Quality from '@/pages/Quality';
 import WarehousePage from '@/pages/WarehousePage';
 import Shipment from '@/pages/Shipment';
@@ -47,6 +48,7 @@ const AppRoutes = () => (
     <Route path="/work-orders" element={<ProtectedRoute><WorkOrders /></ProtectedRoute>} />
     <Route path="/molding" element={<ProtectedRoute><Molding /></ProtectedRoute>} />
     <Route path="/melting-management" element={<ProtectedRoute><MeltingManagement /></ProtectedRoute>} />
+    <Route path="/outsourcing" element={<ProtectedRoute><Outsourcing /></ProtectedRoute>} />
     <Route path="/quality" element={<ProtectedRoute><Quality /></ProtectedRoute>} />
     <Route path="/warehouse" element={<ProtectedRoute><WarehousePage /></ProtectedRoute>} />
     <Route path="/shipment" element={<ProtectedRoute><Shipment /></ProtectedRoute>} />

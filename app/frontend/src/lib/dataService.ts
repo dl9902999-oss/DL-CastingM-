@@ -6,6 +6,7 @@
  */
 
 import { DuplicateCustomerError, findDuplicateCustomers } from './customerDuplicates';
+import { assertProductionAllocation, type ManufactureAllocation } from './productionAllocation';
 import { resolveWorkOrderNumber, validateWorkOrderNumber, matchNumberingCustomer } from './workOrderNumber';
 import * as localStore from './store';
 import * as sbStore from './supabaseStore';
@@ -1005,6 +1006,11 @@ export async function dsCreateWorkOrder(data: Omit<WorkOrder, 'id' | 'order_no' 
 
 export async function dsUpdateWorkOrder(id: string, data: Partial<WorkOrder>): Promise<WorkOrder | null> {
   const updates = { ...data };
+  if (updates.items !== undefined || updates.quantity !== undefined) {
+    const order = (await dsGetWorkOrders()).find(row => row.id === id);
+    if (!order) throw new Error('找不到工單，請重新讀取。');
+    assertProductionAllocation({ ...order, ...updates }, await dsGetMoldingBatches(), await readManufactureAllocations(id));
+  }
   if (updates.order_no !== undefined) {
     updates.order_no = validateWorkOrderNumber(updates.order_no);
     const existing = await dsGetWorkOrders();
@@ -1032,6 +1038,15 @@ export async function dsDeleteWorkOrder(id: string): Promise<void> {
 // ============================================================
 // Molding Batches
 // ============================================================
+async function readManufactureAllocations(orderId: string): Promise<ManufactureAllocation[]> {
+  const { data, error } = await sbStore.supabaseClient().from('outsource_orders')
+    .select('work_order_id,work_order_item_id,quantity').eq('work_order_id', orderId).eq('kind', 'MANUFACTURING');
+  // 舊環境尚未安裝委外表時保留原功能；斷線或無權讀取不能當成零委外量。
+  if (error?.code === '42P01' || error?.code === 'PGRST205') return [];
+  if (error || !data) throw new Error('無法核對委外製造數量，請恢復連線或確認讀取權限後再儲存。');
+  return data;
+}
+
 export async function dsGetMoldingBatches(): Promise<MoldingBatch[]> {
   return withReadFallback(
     () => sbStore.sbGetMoldingBatches(),
@@ -1041,6 +1056,10 @@ export async function dsGetMoldingBatches(): Promise<MoldingBatch[]> {
 }
 
 export async function dsCreateMoldingBatch(data: { work_order_item_id?: string; work_order_id: string; order_no: string; customer: string; product_name: string; material: string; quantity_planned: number; estimated_pouring_weight: number; remarks: string; molding_photos: string[]; closing_photos?: string[] }): Promise<MoldingBatch> {
+  const order = (await dsGetWorkOrders()).find(row => row.id === data.work_order_id);
+  if (!order) throw new Error('找不到工單，請重新讀取。');
+  const batches = await dsGetMoldingBatches();
+  assertProductionAllocation(order, [...batches, { ...data, id: '__new__' } as MoldingBatch], await readManufactureAllocations(order.id));
   return withRLSFallback(
     () => sbStore.sbCreateMoldingBatch(data),
     () => localStore.createMoldingBatch(data),
@@ -1050,6 +1069,15 @@ export async function dsCreateMoldingBatch(data: { work_order_item_id?: string; 
 }
 
 export async function dsUpdateMoldingBatch(id: string, data: Partial<MoldingBatch>): Promise<MoldingBatch | null> {
+  if (data.quantity_planned !== undefined || data.work_order_item_id !== undefined || data.work_order_id !== undefined) {
+    const batches = await dsGetMoldingBatches();
+    const current = batches.find(row => row.id === id);
+    if (!current) throw new Error('找不到造模批次，請重新讀取。');
+    const next = { ...current, ...data };
+    const order = (await dsGetWorkOrders()).find(row => row.id === next.work_order_id);
+    if (!order) throw new Error('找不到工單，請重新讀取。');
+    assertProductionAllocation(order, batches.map(row => row.id === id ? next : row), await readManufactureAllocations(order.id));
+  }
   return withRLSFallback(
     () => sbStore.sbUpdateMoldingBatch(id, data),
     () => localStore.updateMoldingBatch(id, data),

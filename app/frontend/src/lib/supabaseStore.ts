@@ -1253,10 +1253,21 @@ function mapCAPARecord(row: Record<string, unknown>): CAPARecord {
 // ============================================================
 // Warehouse Entries
 // ============================================================
+function warehouseSourceFields(row: Record<string, unknown>): Partial<WarehouseEntry> {
+  return {
+    work_order_id: typeof row.work_order_id === 'string' ? row.work_order_id : undefined,
+    work_order_item_id: typeof row.work_order_item_id === 'string' ? row.work_order_item_id : undefined,
+    quality_job_id: typeof row.quality_job_id === 'string' ? row.quality_job_id : undefined,
+    product_name: typeof row.product_name === 'string' ? row.product_name : undefined,
+    material: typeof row.material === 'string' ? row.material : undefined,
+    estimated_weight: row.estimated_weight != null && Number.isFinite(Number(row.estimated_weight)) ? Number(row.estimated_weight) : undefined,
+  };
+}
 export async function sbGetWarehouseEntries(): Promise<WarehouseEntry[]> {
   const { data, error } = await supabase.from('warehouse_entries').select('*').order('created_at', { ascending: false });
   if (error) throw error;
   return (data || []).map((row: Record<string, unknown>) => ({
+    ...warehouseSourceFields(row),
     id: row.id as string,
     batch_id: (row.batch_id as string) || '',
     batch_no: (row.batch_no as string) || '',
@@ -1270,6 +1281,7 @@ export async function sbCreateWarehouseEntry(entryData: { batch_id: string; batc
   const { data, error } = await supabase.from('warehouse_entries').insert(entryData).select().single();
   if (error) throw error;
   return {
+    ...warehouseSourceFields(data),
     id: data.id as string,
     batch_id: (data.batch_id as string) || '',
     batch_no: (data.batch_no as string) || '',
@@ -1289,6 +1301,7 @@ export async function sbUpdateWarehouseEntry(id: string, updates: Partial<Wareho
   if (error) throw error;
   if (!data) return null;
   return {
+    ...warehouseSourceFields(data),
     id: data.id as string,
     batch_id: (data.batch_id as string) || '',
     batch_no: (data.batch_no as string) || '',

@@ -303,6 +303,12 @@ export interface CAPARecord {
 }
 
 export interface WarehouseEntry {
+  work_order_id?: string;
+  work_order_item_id?: string;
+  product_name?: string;
+  material?: string;
+  estimated_weight?: number;
+  quality_job_id?: string;
   id: string;
   batch_id: string;
   batch_no: string;

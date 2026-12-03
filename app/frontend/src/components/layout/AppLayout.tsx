@@ -40,6 +40,7 @@ const navItems: NavItem[] = [
   { label: '開工造模', path: '/molding', icon: <Layers className="w-5 h-5" />, roles: ['Admin', 'Production'] },
   { label: '熔解管理', path: '/melting-management', icon: <Flame className="w-5 h-5" />, roles: ['Admin', 'Production'] },
   { label: '品質檢驗', path: '/quality', icon: <CheckCircle className="w-5 h-5" />, roles: ['Admin', 'QC'] },
+  { label: '委外製程', path: '/outsourcing', icon: <Factory className="w-5 h-5" />, roles: ['Admin', 'Production', 'QC'] },
   { label: '入庫', path: '/warehouse', icon: <Warehouse className="w-5 h-5" />, roles: ['Admin', 'Warehouse'] },
   { label: '出貨', path: '/shipment', icon: <Truck className="w-5 h-5" />, roles: ['Admin', 'Warehouse'] },
   { label: '模具管理', path: '/mold-management', icon: <Box className="w-5 h-5" />, roles: ['Admin', 'Production'] },
@@ -66,7 +67,9 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     }
   };
 
-  const filteredNavItems = navItems.filter(item => canAccessPage(user, item.path));
+  const filteredNavItems = navItems
+    .map(item => ({ ...item, accessible: canAccessPage(user, item.path) }))
+    .filter(item => item.accessible || (Boolean(user) && item.path === '/outsourcing'));
 
   const NavContent = () => (
     <div className="flex flex-col h-full">
@@ -78,15 +81,20 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         {filteredNavItems.map(item => (
           <button
             key={item.path}
-            onClick={() => { navigate(item.path); setOpen(false); }}
-            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium transition-colors ${
-              location.pathname === item.path
-                ? 'bg-amber-500/20 text-amber-400'
-                : 'text-zinc-300 hover:bg-zinc-700/50 hover:text-zinc-100'
+            disabled={!item.accessible}
+            title={item.accessible ? item.label : '尚未授權，請聯絡管理員開通委外製程頁面權限'}
+            onClick={() => { if (!item.accessible) return; navigate(item.path); setOpen(false); }}
+            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium transition-colors disabled:cursor-not-allowed ${
+              !item.accessible
+                ? 'text-zinc-400 bg-zinc-700/20'
+                : location.pathname === item.path
+                  ? 'bg-amber-500/20 text-amber-400'
+                  : 'text-zinc-300 hover:bg-zinc-700/50 hover:text-zinc-100'
             }`}
           >
             {item.icon}
             {item.label}
+            {!item.accessible && <span className="ml-auto text-xs text-zinc-400">未授權</span>}
           </button>
         ))}
       </nav>
