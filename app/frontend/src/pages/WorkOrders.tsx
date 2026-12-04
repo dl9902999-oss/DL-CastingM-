@@ -1,5 +1,4 @@
 import { readCloudPourings } from '@/lib/pouringService';
-import { batchPouringStatus } from '@/lib/pouringData';
 import type { MeltPouring } from '@/lib/supabaseStore';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { compareWorkOrders, type WorkOrderSort } from '@/lib/workOrderSorting';
@@ -371,7 +370,6 @@ export default function WorkOrders() {
     });
     return () => { cancelled = true; };
   }, [syncTrigger, toast]);
-  const getBatchPouringStatus = (batchId: string) => batchPouringStatus(pourings || [], batchId, batches.find(b => b.id === batchId)?.quantity_planned || 0);
 
   // Derive display status based on batch quantities and pouring status
   const getDisplayStatus = (order: WorkOrder) => {
@@ -379,29 +377,20 @@ export default function WorkOrders() {
     if (pourings === null && order.status !== 'Cancelled') return { label: '澆注狀態待確認', cls: 'bg-zinc-600 text-zinc-300' };
     if (order.status === 'Cancelled') return { label: '已取消', cls: 'bg-zinc-600 text-zinc-300' };
 
-    // Check if all batches cover the order quantity (fully started)
+    const orderBatches = batches.filter(b => b.work_order_id === order.id);
+    const pouredByBatch = (batch: MoldingBatch) => Math.min(batch.quantity_planned,
+      (pourings || []).filter(row => row.batch_id === batch.id)
+        .reduce((sum, row) => sum + (Number.isSafeInteger(row.quantity) && row.quantity > 0 ? row.quantity : 0), 0));
+    const items = orderItems(order);
+    const allPoured = items.length > 0 && items.every(item => item.quantity > 0 && orderBatches
+      .filter(batch => itemMatches(order, item, batch.work_order_item_id))
+      .reduce((sum, batch) => sum + pouredByBatch(batch), 0) >= item.quantity);
+    if (allPoured) return { label: '已澆注完成', cls: 'bg-emerald-500/20 text-emerald-400' };
+    if (orderBatches.some(batch => pouredByBatch(batch) > 0)) return { label: '部分澆注', cls: 'bg-purple-500/20 text-purple-400' };
+
+    // 未選入已保存爐次的造模批次仍保留原造模進度。
     if (order.status === 'Completed' || startedQty >= order.quantity) {
-      // Get all batches for this order
-      const orderBatches = batches.filter(b => b.work_order_id === order.id);
       if (orderBatches.length === 0) return { label: '已完成', cls: 'bg-green-500/20 text-green-400' };
-
-      // Check pouring status for each batch
-      let allPoured = true;
-      let anyPoured = false;
-      for (const batch of orderBatches) {
-        const pouringStatus = getBatchPouringStatus(batch.id);
-        if (pouringStatus === 'full') {
-          anyPoured = true;
-        } else if (pouringStatus === 'partial') {
-          anyPoured = true;
-          allPoured = false;
-        } else {
-          allPoured = false;
-        }
-      }
-
-      if (allPoured && anyPoured) return { label: '全部澆注', cls: 'bg-emerald-500/20 text-emerald-400' };
-      if (anyPoured) return { label: '部分澆注', cls: 'bg-purple-500/20 text-purple-400' };
 
       // Check if all batches have closing_photos (合模完成)
       const allMoldClosed = orderBatches.every(b => b.closing_photos && b.closing_photos.length > 0);
@@ -780,7 +769,7 @@ export default function WorkOrders() {
                   <SelectItem value="造模中" className="text-zinc-200">造模中</SelectItem>
                   <SelectItem value="合模完成" className="text-zinc-200">合模完成</SelectItem>
                   <SelectItem value="部分澆注" className="text-zinc-200">部分澆注</SelectItem>
-                  <SelectItem value="全部澆注" className="text-zinc-200">全部澆注</SelectItem>
+                  <SelectItem value="已澆注完成" className="text-zinc-200">已澆注完成</SelectItem>
                   <SelectItem value="已完成" className="text-zinc-200">已完成</SelectItem>
                   <SelectItem value="已取消" className="text-zinc-200">已取消</SelectItem>
                 </SelectContent>

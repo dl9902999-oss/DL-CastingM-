@@ -4,7 +4,7 @@ import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { ClipboardCheck, Flame, Factory, RefreshCw, ArrowRight } from 'lucide-react';
 import type { QualityWorkflowController } from '@/hooks/useQualityWorkflow';
-import { pendingQualitySources, qualityJobsForList, type QualityJobList, type QualityJob, type QualitySource, type OutsourceKind } from '@/lib/qualityWorkflow';
+import { pendingQualitySources, qualityStartCommand, qualityJobsForList, type QualityJobList, type QualityJob, type QualitySource, type OutsourceKind } from '@/lib/qualityWorkflow';
 
 export function WorkflowStatus({ workflow }: { workflow: QualityWorkflowController }) {
   return <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-700 bg-zinc-800 p-3">
@@ -74,7 +74,7 @@ export default function QualityWorkflowBoard({ workflow, onInspect, onCompleted 
     {tab === 'pending' ? <div className="grid gap-4 xl:grid-cols-2">
       {(['CASTING', 'OUTSOURCE'] as const).map(source => <section key={source} className="rounded-xl border border-zinc-700 bg-zinc-800/50">
         <header className="flex items-center gap-2 border-b border-zinc-700 p-4">{source === 'CASTING' ? <Flame className="h-5 w-5 text-orange-400" /> : <Factory className="h-5 w-5 text-blue-400" />}<h2 className="font-semibold text-zinc-100">{source === 'CASTING' ? '已澆注' : '委外回廠'}</h2><span className="ml-auto text-sm text-zinc-400">待檢驗</span></header>
-        <div className="divide-y divide-zinc-700">{pending.filter(row => row.source_kind === source).map(row => <article key={row.source_id} className="flex flex-wrap items-center gap-4 p-4"><SourceInfo row={row} /><Button disabled={blocked} onClick={() => void workflow.execute({ action: 'start', source_kind: row.source_kind, source_id: row.source_id }, '已移入檢驗中', () => setTab('progress'))} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">開始檢驗<ArrowRight className="ml-2 h-4 w-4" /></Button></article>)}
+        <div className="divide-y divide-zinc-700">{pending.filter(row => row.source_kind === source).map(row => <article key={row.source_id} className="flex flex-wrap items-center gap-4 p-4"><div className="min-w-0 flex-1"><SourceInfo row={row} />{row.blocked_reason ? <p role="alert" className="mt-2 text-sm text-amber-300">{row.blocked_reason}</p> : <p className="mt-2 text-xs text-zinc-400">累計來源 {row.total_quantity} 件 · 已分配 {row.allocated_quantity} 件 · 本次待檢 {row.quantity} 件</p>}</div><Button disabled={blocked || !!row.blocked_reason || row.allocated_quantity === null || row.quantity <= 0} onClick={() => void workflow.execute(qualityStartCommand(row), '已移入檢驗中', () => setTab('progress'))} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">開始檢驗<ArrowRight className="ml-2 h-4 w-4" /></Button></article>)}
           {!pending.some(row => row.source_kind === source) && <p className="p-8 text-center text-sm text-zinc-400">{snapshot ? '目前沒有待檢驗項目' : '資料尚未載入'}</p>}
         </div>
       </section>)}

@@ -1,0 +1,386 @@
+--- a/app/frontend/QUALITY_WORKFLOW_HANDOFF.md
++++ b/app/frontend/QUALITY_WORKFLOW_HANDOFF.md
+@@ -13,9 +13,9 @@
+ - complete 才建立 quality_inspections 明細並移入 COMPLETED「檢驗完成（待核可）」。沿用既有合格／條件放行／不合格計算規則。
+ - approve 是獨立命令，只將合格／條件放行且有合格數量的工作移入 APPROVED「已核可」，記錄 approved_at，不建立任何去向單據。
+ - 「已核可」清單同時包含 APPROVED（待選去向）與 RELEASED（已處置）。只有 APPROVED 可以 release，整筆合格數量選擇委外加工／熱處理、入庫或直接出貨；取消去向選擇不影響已核可狀態，已處置不提供重複產單按鈕。
+-- read_quality_workflow 必須回傳 contract_version=2；缺少或舊版本會阻擋操作，避免前端誤用舊版核可即產單的契約。
++- read_quality_workflow 必須回傳 contract_version=3；缺少或舊版本會阻擋操作。待檢來源 quantity 已是剩餘量，另含 total_quantity、allocated_quantity、blocked_reason；start 攜帶 expected_allocated_quantity 與 expected_quantity，鎖內重算後比對，防止舊畫面消耗新澆注數量。
+ - 委外製造直接選取工單品項，無需造模批次；目前回廠採整筆登記。所有委外回廠都需再次進入待檢驗。
+-- 舊檢驗紀錄保留；已有歷史鑄件檢驗的批次不自動重建新待檢工作，避免重複檢驗。新流程明細使用 QWF- 前綴並禁止透過舊入口編輯／刪除／重複放行。
++- 舊檢驗紀錄保留；歷史來源分配量明確時扣除，不明時阻擋該批並提示核對。新流程明細使用 QWF- 前綴並禁止透過舊入口編輯／刪除／重複放行。
+ - 新頁面路由 /outsourcing，導覽位於品質檢驗後。明確設定頁面權限的既有帳號不自動擴權；由管理員依既有權限流程配置。
+ 
+ ## 資料庫審核門檻
+@@ -29,10 +29,12 @@
+ 4. 確認舊路徑對新流程資料的寫入與核可限制，尤其 legacy 整表同步、檢驗明細修改、核可產單和跨裝置狀態競態；不得以頁面按鈕停用取代資料庫約束。
+ 5. 委外製造建立時檢查既有造模與委外總量。仍須審核後續從舊造模入口新增／修改，以及工單減量／刪品項的雙向約束，避免不同入口重新占用同一數量。
+ 6. 沒有造模批次的委外製造成品可產生 batch_id 為 null 的入庫紀錄；既有入庫頁會顯示來源單號，但舊入庫編輯表單要求造模批次。此相容限制須於上線審核確認，不應偽造造模批次。
+-7. 此版本按造模批次建立一次待檢工作。開始檢驗後如又增加同批次澆注選取，新增數量不會自動成為第二筆工作；上線前須確認現場批次是否會分次增量送檢。
++7. 分次澆注以累計澆注減所有階段 CASTING job.quantity 及已審核歷史來源分配量計算，可同批多次開檢。關聯 job 的 inspection 不再次扣量；OUTSOURCE 保留部分唯一索引、整單一次。未關聯 job 的歷史檢驗新增 quality_source_allocated_quantity，預設 NULL 代表未知並明確阻擋該批；不得用 inspected_quantity、pass_quantity 或抽檢數猜測來源消耗量。審核者確認不重疊後才可另行設定，重檢已涵蓋量可明確記0；本批不回填、不授權、不執行SQL。已有舊表的環境須另行審核移除全來源唯一約束及建立部分索引的升級步驟，此初始化草案不可直接重跑。
+ 8. read_quality_workflow 採整份快照，尚未做大量正式資料性能測試；本輪沒有變更既有 realtime 訂閱，可透過重新讀取取得最新狀態。
+ 
+ ## 驗證結果
++- 夜間第2批：39項分次澆注回歸、第1批31項重試回歸、既有品質／權限回歸、原設定tsc/lint/build通過；來源CTE經最小語法轉換在SQLite記憶體執行，交易僅序列化mock與靜態檢查，不等於PostgreSQL執行驗證。備份與證據：/workspace/backups/night-20261203/batch2/。
++- 以下為先前四階段版本驗證紀錄：
+ - 本輪 node scripts/verify-quality-workflow.mjs 通過：七類服務命令、版本阻擋、四清單歸類、原始表單草稿保存／續編／照片量測保留／失敗保留輸入／完成判定、核可及三去向分離、hook同ID重試／連點保護、頁面權限；SQL僅靜態檢查。
+ - 本輪 npx tsc -p tsconfig.app.json --noEmit、pnpm run lint、pnpm run build 通過；測試容器重複宣告問題已修正後重新執行。
+ - 既有 Browserslist 過期與 bundle 大小警告不屬本輪改動。
+--- a/app/frontend/supabase_quality_workflow.sql
++++ b/app/frontend/supabase_quality_workflow.sql
+@@ -6,6 +6,9 @@
+ ALTER TABLE public.quality_inspections DROP CONSTRAINT IF EXISTS quality_inspections_type_check;
+ ALTER TABLE public.quality_inspections ADD CONSTRAINT quality_inspections_type_check
+  CHECK (type IN ('CASTING','OUTSOURCE','FAI','IPQC','FQC','OQC'));
++-- 未關聯job的歷史檢驗，僅接受經審核的來源消耗量；NULL表示未知，禁止猜測抽檢或重檢涵蓋量。
++ALTER TABLE public.quality_inspections ADD COLUMN quality_source_allocated_quantity integer
++ CHECK (quality_source_allocated_quantity>=0);
+ CREATE TABLE public.quality_workflow_jobs (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_kind text NOT NULL CHECK (source_kind IN ('CASTING','OUTSOURCE')),
+@@ -25,9 +28,12 @@
+  result text CHECK (result IN ('PASS','FAIL','CONDITIONAL')),
+  destination text CHECK (destination IN ('WAREHOUSE','SHIPMENT','OUTSOURCE')),
+  destination_id uuid,
+- created_at timestamptz NOT NULL DEFAULT now(),
+- UNIQUE(source_kind,source_id)
++ created_at timestamptz NOT NULL DEFAULT now()
+ );
++-- CASTING允許多次分配；OUTSOURCE仍是一張回廠單只開檢一次。
++CREATE UNIQUE INDEX quality_workflow_outsource_once ON public.quality_workflow_jobs(source_kind,source_id)
++ WHERE source_kind='OUTSOURCE';
++CREATE INDEX quality_workflow_source_allocation ON public.quality_workflow_jobs(source_kind,source_id);
+ CREATE TABLE public.outsource_orders (
+  id uuid PRIMARY KEY,
+  outsource_no text NOT NULL UNIQUE,
+@@ -71,22 +77,45 @@
+ CREATE FUNCTION public.quality_workflow_sources() RETURNS jsonb
+ LANGUAGE sql STABLE SECURITY INVOKER SET search_path=public,pg_temp AS $$
+  WITH selected AS (
+-  SELECT p.batch_id::uuid AS batch_id,sum(p.quantity)::integer AS quantity
++  SELECT p.batch_id::uuid AS batch_id,sum(p.quantity) AS total_quantity,
++   sum(CASE WHEN p.quantity IS NULL OR p.quantity<0 OR p.quantity<>trunc(p.quantity) THEN 1 ELSE 0 END) AS invalid_count
+   FROM public.melt_pourings p GROUP BY p.batch_id
++ ), assigned AS (
++  -- 所有階段均已占用來源數量，不能以合格數或是否已完成來釋放。
++  SELECT source_id,sum(quantity) AS allocated_quantity FROM public.quality_workflow_jobs
++  WHERE source_kind='CASTING' GROUP BY source_id
++ ), legacy AS (
++  SELECT i.batch_id,sum(i.quality_source_allocated_quantity) AS allocated_quantity,
++   sum(CASE WHEN i.quality_source_allocated_quantity IS NULL THEN 1 ELSE 0 END) AS unknown_count
++  FROM public.quality_inspections i
++  WHERE i.type<>'OUTSOURCE'
++   AND NOT EXISTS (SELECT 1 FROM public.quality_workflow_jobs j WHERE j.inspection_id=i.id)
++  GROUP BY i.batch_id
++ ), balances AS (
++  SELECT b.id AS source_id,b.batch_no AS source_no,b.id AS batch_id,
++   w.id AS work_order_id,coalesce(b.work_order_item_id,'legacy') AS work_order_item_id,
++   w.order_no,w.customer,b.product_name,b.material,s.total_quantity,
++   coalesce(a.allocated_quantity,0)+coalesce(l.allocated_quantity,0) AS known_allocated,
++   CASE WHEN s.invalid_count>0 THEN '澆注數量無效，請先核對'
++    WHEN coalesce(l.unknown_count,0)>0 THEN '歷史檢驗分配量不明，需審核來源消耗量後才能再次開檢'
++    WHEN coalesce(a.allocated_quantity,0)+coalesce(l.allocated_quantity,0)>s.total_quantity THEN '已分配超過累計澆注量，請先核對'
++    ELSE NULL END AS blocked_reason
++  FROM selected s JOIN public.molding_batches b ON b.id=s.batch_id JOIN public.work_orders w ON w.id=b.work_order_id
++  LEFT JOIN assigned a ON a.source_id=b.id LEFT JOIN legacy l ON l.batch_id=b.id
+  ), casting AS (
+-  SELECT 'CASTING'::text AS source_kind,b.id AS source_id,b.batch_no AS source_no,b.id AS batch_id,
+-   w.id AS work_order_id,coalesce(b.work_order_item_id,'legacy') AS work_order_item_id,
+-   w.order_no,w.customer,b.product_name,b.material,s.quantity
+-  FROM selected s JOIN public.molding_batches b ON b.id=s.batch_id JOIN public.work_orders w ON w.id=b.work_order_id
+-  WHERE s.quantity>0 AND NOT EXISTS (
+-   SELECT 1 FROM public.quality_inspections i WHERE i.batch_id=b.id AND i.type<>'OUTSOURCE'
+-   AND NOT EXISTS (SELECT 1 FROM public.quality_workflow_jobs j WHERE j.inspection_id=i.id)
+-  )
++  SELECT 'CASTING'::text AS source_kind,source_id,source_no,batch_id,work_order_id,work_order_item_id,
++   order_no,customer,product_name,material,
++   CASE WHEN blocked_reason IS NULL THEN total_quantity-known_allocated ELSE 0 END AS quantity,
++   total_quantity,CASE WHEN blocked_reason IS NULL THEN known_allocated ELSE NULL END AS allocated_quantity,blocked_reason
++  FROM balances WHERE total_quantity>known_allocated OR blocked_reason IS NOT NULL
+  ), returned AS (
+   SELECT 'OUTSOURCE'::text AS source_kind,o.id AS source_id,o.outsource_no AS source_no,o.batch_id,
+-   o.work_order_id,o.work_order_item_id,o.order_no,o.customer,o.product_name,o.material,o.quantity
++   o.work_order_id,o.work_order_item_id,o.order_no,o.customer,o.product_name,o.material,o.quantity,
++   o.quantity AS total_quantity,0 AS allocated_quantity,NULL::text AS blocked_reason
+   FROM public.outsource_orders o WHERE o.status='RETURNED'
+- ) SELECT coalesce(jsonb_agg(to_jsonb(s)),'[]'::jsonb) FROM (SELECT * FROM casting UNION ALL SELECT * FROM returned) s;
++   AND NOT EXISTS (SELECT 1 FROM public.quality_workflow_jobs j WHERE j.source_kind='OUTSOURCE' AND j.source_id=o.id)
++ ), all_sources AS (SELECT * FROM casting UNION ALL SELECT * FROM returned)
++ SELECT coalesce(jsonb_agg(to_jsonb(s)),'[]'::jsonb) FROM all_sources s;
+ $$;
+ 
+ CREATE FUNCTION public.read_quality_workflow() RETURNS jsonb
+@@ -97,7 +126,7 @@
+   RAISE EXCEPTION '品質／委外流程未啟用：尚未完成存取授權';
+  END IF;
+  RETURN jsonb_build_object(
+-  'contract_version',2,
++  'contract_version',3,
+   'sources',public.quality_workflow_sources(),
+   'jobs',coalesce((SELECT jsonb_agg(to_jsonb(j) ORDER BY j.created_at DESC) FROM public.quality_workflow_jobs j),'[]'::jsonb),
+   'outsourcing',coalesce((SELECT jsonb_agg(to_jsonb(o) ORDER BY o.created_at DESC) FROM public.outsource_orders o),'[]'::jsonb),
+@@ -126,8 +155,12 @@
+   SELECT value INTO source FROM jsonb_array_elements(public.quality_workflow_sources())
+    WHERE value->>'source_kind'=p_command->>'source_kind' AND value->>'source_id'=p_command->>'source_id';
+   IF source IS NULL THEN RAISE EXCEPTION '來源不在待檢驗清單，請重新讀取'; END IF;
+-  IF EXISTS(SELECT 1 FROM public.quality_workflow_jobs WHERE source_kind=source->>'source_kind' AND source_id=(source->>'source_id')::uuid) THEN
+-   RAISE EXCEPTION '此來源已開始檢驗，請重新讀取';
++  IF source->>'blocked_reason' IS NOT NULL THEN RAISE EXCEPTION '%',source->>'blocked_reason'; END IF;
++  IF (source->>'quantity')::numeric<=0 THEN RAISE EXCEPTION '此來源沒有剩餘待檢數量'; END IF;
++  -- 鎖內重算，且比對使用者看到的分配游標與剩餘量；舊畫面不能消耗後來新增的澆注。
++  IF (p_command->>'expected_allocated_quantity')::numeric IS DISTINCT FROM (source->>'allocated_quantity')::numeric
++   OR (p_command->>'expected_quantity')::numeric IS DISTINCT FROM (source->>'quantity')::numeric THEN
++   RAISE EXCEPTION '待檢分配量已變更，請重新讀取核對；不可用舊內容開始另一批檢驗';
+   END IF;
+   INSERT INTO public.quality_workflow_jobs(source_kind,source_id,source_no,batch_id,work_order_id,work_order_item_id,order_no,customer,product_name,material,quantity)
+   VALUES(source->>'source_kind',(source->>'source_id')::uuid,source->>'source_no',(source->>'batch_id')::uuid,(source->>'work_order_id')::uuid,
+--- a/app/frontend/scripts/verify-quality-workflow.mjs
++++ b/app/frontend/scripts/verify-quality-workflow.mjs
+@@ -9,7 +9,7 @@
+ };
+ let response, calls=[];
+ const service=load('src/lib/qualityWorkflow.ts',{'./supabase':{supabase:{rpc:async(name,args)=>{calls.push({name,args});return response;}}}});
+-const empty={contract_version:2,sources:[],jobs:[],outsourcing:[],orders:[]};
++const empty={contract_version:3,sources:[],jobs:[],outsourcing:[],orders:[]};
+ response={data:empty,error:null};assert.equal((await service.readQualityWorkflow()).jobs.length,0);
+ response={data:null,error:{code:'PGRST202',message:'schema cache'}};
+ await assert.rejects(service.readQualityWorkflow,/尚未啟用/);
+@@ -17,14 +17,14 @@
+ response={data:{...empty,contract_version:1},error:null};await assert.rejects(service.readQualityWorkflow,/版本尚未更新/);
+ response={data:{...empty,contract_version:undefined},error:null};await assert.rejects(service.readQualityWorkflow,/版本尚未更新/);
+ response={data:{id:'confirmed'},error:null};
+-for(const command of [{action:'start',source_kind:'CASTING',source_id:'batch'},{action:'save_draft',job_id:'j',draft:{attachments:['data:image/jpeg;base64,example'],item_results:[]}},{action:'approve',job_id:'j'},{action:'complete',job_id:'j',inspection:{}},{action:'release',job_id:'j',destination:'SHIPMENT'},{action:'manufacture',work_order_id:'w',work_order_item_id:'i',quantity:2,supplier:'廠商'},{action:'return',outsource_id:'o'}]){
++for(const command of [{action:'start',source_kind:'CASTING',source_id:'batch',expected_allocated_quantity:0,expected_quantity:5},{action:'save_draft',job_id:'j',draft:{attachments:['data:image/jpeg;base64,example'],item_results:[]}},{action:'approve',job_id:'j'},{action:'complete',job_id:'j',inspection:{}},{action:'release',job_id:'j',destination:'SHIPMENT'},{action:'manufacture',work_order_id:'w',work_order_item_id:'i',quantity:2,supplier:'廠商'},{action:'return',outsource_id:'o'}]){
+  assert.equal((await service.runQualityCommand(command,'request')).id,'confirmed');assert.equal(calls.at(-1).args.p_request_id,'request');assert.equal(calls.at(-1).args.p_command,command);
+ }
+ response={data:null,error:{message:'數量超限'}};await assert.rejects(()=>service.runQualityCommand({},'r'),/數量超限/);
+ response={data:{},error:null};await assert.rejects(()=>service.runQualityCommand({},'r'),/未確認成功/);
+-const sources=[{source_kind:'CASTING',source_id:'1'},{source_kind:'OUTSOURCE',source_id:'1'},{source_kind:'OUTSOURCE',source_id:'2'}];
+-assert.equal(service.pendingQualitySources({...empty,sources,jobs:[{source_kind:'CASTING',source_id:'1'}]}).length,2);
+-assert.equal(service.pendingQualitySources({...empty,sources,jobs:sources}).length,0);
++const sources=[{source_kind:'CASTING',source_id:'1',quantity:5},{source_kind:'OUTSOURCE',source_id:'1',quantity:5},{source_kind:'OUTSOURCE',source_id:'2',quantity:5}];
++assert.equal(service.pendingQualitySources({...empty,sources,jobs:[{source_kind:'CASTING',source_id:'1'}]}).length,3);
++assert.equal(service.pendingQualitySources({...empty,sources,jobs:sources}).length,1);
+ 
+ // 原始hook以隔離React狀態容器執行；沒有載入真Supabase、fetch或瀏覽器。
+ let slots=[],cursor=0,effects=[],messages=[],requests=[],readFails=false,writeFails=false,deferred=null,uuid=0;
+@@ -107,11 +107,11 @@
+ assert.equal(access.canAccessPage({role:'Admin',permissions:[]},'/outsourcing'),false);
+ assert.equal(access.canAccessPage({role:'Production',permissions:['/outsourcing']},'/outsourcing'),true);
+ const sql=readFileSync('supabase_quality_workflow.sql','utf8');
+-for(const marker of ["UNIQUE(source_kind,source_id)","SECURITY INVOKER","ENABLE ROW LEVEL SECURITY","previous.command IS DISTINCT FROM p_command","job.stage<>required_stage","status='RETURNED'","public.melt_pourings","'MANUFACTURING'","source_job_id uuid UNIQUE"]){assert.ok(sql.includes(marker),marker);}
++for(const marker of ["CREATE UNIQUE INDEX quality_workflow_outsource_once","SECURITY INVOKER","ENABLE ROW LEVEL SECURITY","previous.command IS DISTINCT FROM p_command","job.stage<>required_stage","status='RETURNED'","public.melt_pourings","'MANUFACTURING'","source_job_id uuid UNIQUE"]){assert.ok(sql.includes(marker),marker);}
+ assert.ok(!sql.includes('USING (true)'));assert.ok(!sql.includes('SECURITY DEFINER'));
+ const approveSql=sql.split("ELSIF action='approve' THEN")[1].split("ELSIF action='complete' THEN")[0];
+ assert.ok(approveSql.includes("stage='APPROVED'"));assert.ok(!approveSql.includes('INSERT INTO'));
+ const draftSql=sql.split("IF action='save_draft' THEN")[1].split("ELSIF action='approve' THEN")[0];
+ assert.ok(draftSql.includes('draft=payload,draft_updated_at=now()'));assert.ok(!draftSql.includes("stage='COMPLETED'"));assert.ok(!draftSql.includes('INSERT INTO'));
+-assert.ok(sql.includes("WHEN action='approve' THEN 'COMPLETED' ELSE 'APPROVED'"));assert.ok(sql.includes("'contract_version',2"));
++assert.ok(sql.includes("WHEN action='approve' THEN 'COMPLETED' ELSE 'APPROVED'"));assert.ok(sql.includes("'contract_version',3"));
+ console.log('通過：七類服務命令、版本阻擋、四清單歸類、原始表單草稿保存／續編／照片與量測保留／失敗保留輸入／完成判定、核可與三去向分離、hook同ID重試及連點保護、權限回歸。SQL僅靜態契約檢查，未執行資料庫交易。');
+--- a/app/frontend/src/components/QualityWorkflowBoard.tsx
++++ b/app/frontend/src/components/QualityWorkflowBoard.tsx
+@@ -4,7 +4,7 @@
+ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+ import { ClipboardCheck, Flame, Factory, RefreshCw, ArrowRight } from 'lucide-react';
+ import type { QualityWorkflowController } from '@/hooks/useQualityWorkflow';
+-import { pendingQualitySources, qualityJobsForList, type QualityJobList, type QualityJob, type QualitySource, type OutsourceKind } from '@/lib/qualityWorkflow';
++import { pendingQualitySources, qualityStartCommand, qualityJobsForList, type QualityJobList, type QualityJob, type QualitySource, type OutsourceKind } from '@/lib/qualityWorkflow';
+ 
+ export function WorkflowStatus({ workflow }: { workflow: QualityWorkflowController }) {
+   return <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-700 bg-zinc-800 p-3">
+@@ -74,7 +74,7 @@
+     {tab === 'pending' ? <div className="grid gap-4 xl:grid-cols-2">
+       {(['CASTING', 'OUTSOURCE'] as const).map(source => <section key={source} className="rounded-xl border border-zinc-700 bg-zinc-800/50">
+         <header className="flex items-center gap-2 border-b border-zinc-700 p-4">{source === 'CASTING' ? <Flame className="h-5 w-5 text-orange-400" /> : <Factory className="h-5 w-5 text-blue-400" />}<h2 className="font-semibold text-zinc-100">{source === 'CASTING' ? '已澆注' : '委外回廠'}</h2><span className="ml-auto text-sm text-zinc-400">待檢驗</span></header>
+-        <div className="divide-y divide-zinc-700">{pending.filter(row => row.source_kind === source).map(row => <article key={row.source_id} className="flex flex-wrap items-center gap-4 p-4"><SourceInfo row={row} /><Button disabled={blocked} onClick={() => void workflow.execute({ action: 'start', source_kind: row.source_kind, source_id: row.source_id }, '已移入檢驗中', () => setTab('progress'))} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">開始檢驗<ArrowRight className="ml-2 h-4 w-4" /></Button></article>)}
++        <div className="divide-y divide-zinc-700">{pending.filter(row => row.source_kind === source).map(row => <article key={row.source_id} className="flex flex-wrap items-center gap-4 p-4"><div className="min-w-0 flex-1"><SourceInfo row={row} />{row.blocked_reason ? <p role="alert" className="mt-2 text-sm text-amber-300">{row.blocked_reason}</p> : <p className="mt-2 text-xs text-zinc-400">累計來源 {row.total_quantity} 件 · 已分配 {row.allocated_quantity} 件 · 本次待檢 {row.quantity} 件</p>}</div><Button disabled={blocked || !!row.blocked_reason || row.allocated_quantity === null || row.quantity <= 0} onClick={() => void workflow.execute(qualityStartCommand(row), '已移入檢驗中', () => setTab('progress'))} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">開始檢驗<ArrowRight className="ml-2 h-4 w-4" /></Button></article>)}
+           {!pending.some(row => row.source_kind === source) && <p className="p-8 text-center text-sm text-zinc-400">{snapshot ? '目前沒有待檢驗項目' : '資料尚未載入'}</p>}
+         </div>
+       </section>)}
+--- a/app/frontend/src/lib/qualityWorkflow.ts
++++ b/app/frontend/src/lib/qualityWorkflow.ts
+@@ -45,15 +45,20 @@
+   source_job_id: string | null;
+   created_at: string;
+ }
++export interface QualityPendingSource extends QualitySource {
++  total_quantity: number;
++  allocated_quantity: number | null;
++  blocked_reason: string | null;
++}
+ export interface WorkflowSnapshot {
+-  contract_version: 2;
+-  sources: QualitySource[];
++  contract_version: 3;
++  sources: QualityPendingSource[];
+   jobs: QualityJob[];
+   outsourcing: OutsourceOrder[];
+   orders: WorkOrder[];
+ }
+ export type WorkflowCommand =
+-  | { action: 'start'; source_kind: QualitySource['source_kind']; source_id: string }
++  | { action: 'start'; source_kind: QualitySource['source_kind']; source_id: string; expected_allocated_quantity: number; expected_quantity: number }
+   | { action: 'save_draft'; job_id: string; draft: QualityDraft }
+   | { action: 'approve'; job_id: string }
+   | { action: 'complete'; job_id: string; inspection: Partial<QualityInspection> }
+@@ -67,9 +72,21 @@
+     : job.stage === (list === 'progress' ? 'IN_PROGRESS' : 'COMPLETED'));
+ }
+ 
+-export function pendingQualitySources(snapshot: WorkflowSnapshot): QualitySource[] {
+-  const used = new Set(snapshot.jobs.map(job => `${job.source_kind}:${job.source_id}`));
+-  return snapshot.sources.filter(source => !used.has(`${source.source_kind}:${source.source_id}`));
++export function pendingQualitySources(snapshot: WorkflowSnapshot): QualityPendingSource[] {
++  const usedOutsources = new Set(snapshot.jobs.filter(job => job.source_kind === 'OUTSOURCE').map(job => job.source_id));
++  // CASTING的quantity已由伺服器扣除所有歷次分配；不能再按來源ID去重或再次扣量。
++  return snapshot.sources.filter(source => source.source_kind === 'CASTING'
++    ? !!source.blocked_reason || source.quantity > 0
++    : source.quantity > 0 && !usedOutsources.has(source.source_id));
++}
++
++export function qualityStartCommand(source: QualityPendingSource): WorkflowCommand {
++  if (source.blocked_reason || source.allocated_quantity === null || !Number.isSafeInteger(source.allocated_quantity)
++    || source.allocated_quantity < 0 || !Number.isSafeInteger(source.quantity) || source.quantity <= 0) {
++    throw new Error(source.blocked_reason || '來源分配量無效，請重新讀取核對。');
++  }
++  return { action: 'start', source_kind: source.source_kind, source_id: source.source_id,
++    expected_allocated_quantity: source.allocated_quantity, expected_quantity: source.quantity };
+ }
+ 
+ function workflowError(message: string): Error {
+@@ -84,8 +101,8 @@
+   if (!data || !['sources', 'jobs', 'outsourcing', 'orders'].every(key => Array.isArray(data[key]))) {
+     throw new Error('品質／委外清單回應不完整，請重新讀取。');
+   }
+-  if (data.contract_version !== 2) {
+-    throw new Error('品質流程版本尚未更新，草稿保存與獨立核可尚未啟用；請由管理員審核新版資料庫支援。');
++  if (data.contract_version !== 3) {
++    throw new Error('品質流程版本尚未更新，分次澆注剩餘量分配尚未啟用；請由管理員審核新版資料庫支援。');
+   }
+   return data as WorkflowSnapshot;
+ }
+--- /dev/null
++++ b/app/frontend/scripts/verify-quality-pouring.mjs
+@@ -0,0 +1,100 @@
++import assert from 'node:assert/strict';
++import { readFileSync, writeFileSync } from 'node:fs';
++import { spawnSync } from 'node:child_process';
++import vm from 'node:vm';
++import ts from 'typescript';
++const sql = readFileSync('supabase_quality_workflow.sql', 'utf8');
++const body = sql.split('CREATE FUNCTION public.quality_workflow_sources()')[1].split('AS $$')[1].split('$$;')[0];
++// 只轉換PostgreSQL限定語法；剩餘量CTE直接取自交付草案，不重寫計算公式。
++const query = body.replace(/public\./g, '').replace(/::uuid|::text/g, '').replace(/SELECT coalesce\(jsonb_agg[\s\S]*$/, 'SELECT * FROM all_sources;');
++const python = `import sys,json,sqlite3,math
++v=json.load(sys.stdin)
++c=sqlite3.connect(':memory:'); c.row_factory=sqlite3.Row
++c.create_function('trunc',1,lambda x: math.trunc(x) if x is not None else None)
++c.executescript('''CREATE TABLE melt_pourings(batch_id text,quantity numeric);
++CREATE TABLE molding_batches(id text,batch_no text,work_order_id text,work_order_item_id text,product_name text,material text);
++CREATE TABLE work_orders(id text,order_no text,customer text);
++CREATE TABLE quality_workflow_jobs(id text,source_kind text,source_id text,quantity integer,inspection_id text);
++CREATE TABLE quality_inspections(id text,batch_id text,type text,quality_source_allocated_quantity integer);
++CREATE TABLE outsource_orders(id text,outsource_no text,batch_id text,work_order_id text,work_order_item_id text,order_no text,customer text,product_name text,material text,quantity integer,status text);
++INSERT INTO molding_batches VALUES('b','B1','w','i','品項','材質');
++INSERT INTO work_orders VALUES('w','W1','客戶');''')
++c.executemany('INSERT INTO melt_pourings VALUES(?,?)',[('b',x) for x in v['state']['pours']])
++c.executemany('INSERT INTO quality_workflow_jobs VALUES(?,?,?,?,?)',[(j['id'],j['source_kind'],j['source_id'],j['quantity'],j.get('inspection_id')) for j in v['state']['jobs']])
++c.executemany('INSERT INTO quality_inspections VALUES(?,?,?,?)',[(i['id'],'b',i.get('type','CASTING'),i.get('allocated')) for i in v['state']['legacy']])
++c.executemany('INSERT INTO outsource_orders VALUES(?,?,?,?,?,?,?,?,?,?,?)',[(o['id'],'OS1','b','w','i','W1','客戶','品項','材質',o['quantity'],'RETURNED') for o in v['state']['outsourcing']])
++print(json.dumps([dict(r) for r in c.execute(v['query'])],ensure_ascii=False))
++`;
++let checks = 0;
++const eq = (a,b,label) => { assert.deepEqual(a,b,label); checks++; };
++const state = () => ({ pours:[5], jobs:[], legacy:[], outsourcing:[] });
++function sources(s) {
++  const run = spawnSync('python', ['-c', python], { input: JSON.stringify({ state:s, query }), encoding:'utf8' });
++  assert.equal(run.status,0,run.stderr); return JSON.parse(run.stdout);
++}
++let response;
++const context = vm.createContext({ exports:{}, Error, require:name=>{assert.equal(name,'./supabase');return {supabase:{rpc:async()=>response}};} });
++vm.runInContext(ts.transpileModule(readFileSync('src/lib/qualityWorkflow.ts','utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,context);
++const service=context.exports;
++const commandFor=s=>JSON.parse(JSON.stringify(service.qualityStartCommand(sources(s)[0])));
++// 模擬序列化交易及請求帳本；不是PostgreSQL鎖/隔離等級執行測試。
++function server(s) {
++ const ledger=new Map(); let queue=Promise.resolve();
++ return (command,id)=>{
++  const task=queue.then(()=>{
++   const previous=ledger.get(id);
++   if(previous){if(JSON.stringify(command)!==previous.key)throw Error('異命令');return previous.result;}
++   const row=sources(s).find(r=>r.source_kind===command.source_kind&&r.source_id===command.source_id);
++   if(!row)throw Error('零剩餘');
++   if(row.blocked_reason)throw Error(row.blocked_reason);
++   if(row.quantity<=0||row.allocated_quantity!==command.expected_allocated_quantity||row.quantity!==command.expected_quantity)throw Error('分配已變更');
++   const result={id:`j${s.jobs.length+1}`};s.jobs.push({...row,id:result.id});
++   ledger.set(id,{key:JSON.stringify(command),result});return result;
++  });queue=task.catch(()=>{});return task;
++ };
++}
++const s=state(), start=server(s), first=commandFor(s);
++eq(first.expected_quantity,5,'首次5件');
++const result=await start(first,'r1');s.jobs[0].stage='COMPLETED';
++eq(sources(s).length,0,'首次已分配，零剩餘');
++s.pours.push(5);
++eq(sources(s)[0].quantity,5,'第二次澆5件只剩5');
++eq(sources(s)[0].allocated_quantity,5,'扣舊job全數量');
++eq(service.pendingQualitySources({sources:sources(s),jobs:s.jobs}).length,1,'前端不按來源ID去掉第二次');
++eq(await start(first,'r1'),result,'同ID回覆遺失重試回原結果');
++eq(s.jobs.length,1,'重試不消耗第二次澆注');
++await assert.rejects(start(first,'different-id'),/分配已變更/);checks++;
++const second=commandFor(s);await start(second,'r2');
++eq(s.jobs.map(j=>j.quantity),[5,5],'兩筆各5');eq(sources(s).length,0,'沒有重複消耗');
++await assert.rejects(start(second,'r3'),/零剩餘/);checks++;
++await assert.rejects(start({...second,expected_quantity:1},'r2'),/異命令/);checks++;
++const concurrent=state(), parallelStart=server(concurrent), same=commandFor(concurrent);
++const results=await Promise.allSettled([parallelStart(same,'a'),parallelStart(same,'b')]);
++eq(results.filter(r=>r.status==='fulfilled').length,1,'並發不同ID只一次分配');eq(concurrent.jobs.length,1,'並發單一job');
++const sameId=state(), sameStart=server(sameId), sameCommand=commandFor(sameId);
++const duplicates=await Promise.all([sameStart(sameCommand,'same'),sameStart(sameCommand,'same')]);eq(duplicates[0],duplicates[1],'並發同ID回相同結果');eq(sameId.jobs.length,1,'同ID一次');
++const changed=state(), changedCommand=commandFor(changed);changed.pours.push(5);
++await assert.rejects(server(changed)(changedCommand,'stale'),/分配已變更/);checks++;
++const legacy=state();legacy.pours=[10];legacy.legacy=[{id:'old',allocated:5}];
++eq(sources(legacy)[0].quantity,5,'明確legacy分配扣量');
++legacy.legacy.push({id:'recheck',allocated:0});eq(sources(legacy)[0].quantity,5,'已審核重檢不重複消耗');
++legacy.jobs=[{id:'old-job',source_kind:'CASTING',source_id:'b',quantity:5,inspection_id:'old'}];
++eq(sources(legacy)[0].quantity,5,'job關聯的歷史檢驗不雙扣');
++legacy.legacy.push({id:'unknown'});const blocked=sources(legacy)[0];eq(blocked.allocated_quantity,null,'未知分配不可偽造');assert.match(blocked.blocked_reason,/不明/);checks++;
++eq(service.pendingQualitySources({sources:[blocked],jobs:legacy.jobs}).length,1,'保留阻擋提示');
++assert.throws(()=>service.qualityStartCommand(blocked),/不明/);checks++;
++await assert.rejects(server(legacy)({...first,expected_quantity:5},'unknown'),/不明/);checks++;
++const over=state();over.jobs=[{id:'old',source_kind:'CASTING',source_id:'b',quantity:8}];assert.match(sources(over)[0].blocked_reason,/超過/);checks++;
++const zero=state();zero.pours=[0];eq(sources(zero).length,0,'零澆注無來源');
++const outsource=state();outsource.pours=[];outsource.outsourcing=[{id:'o',quantity:5}];const outStart=server(outsource);const outCommand=commandFor(outsource);
++await outStart(outCommand,'o1');eq(sources(outsource).length,0,'委外整單一次');await assert.rejects(outStart(outCommand,'o2'),/零剩餘/);checks++;
++const inProgress=state();inProgress.pours=[10];inProgress.jobs=[{id:'j',source_kind:'CASTING',source_id:'b',quantity:5,stage:'IN_PROGRESS'}];eq(sources(inProgress)[0].quantity,5,'進行中也占用');
++response={data:{contract_version:2,sources:[],jobs:[],orders:[],outsourcing:[]},error:null};await assert.rejects(service.readQualityWorkflow(),/版本尚未更新/);checks++;
++const startSql=sql.split("IF action='start' THEN")[1].split("ELSIF action IN")[0];
++assert.ok(sql.indexOf('pg_advisory_xact_lock')<sql.indexOf("IF action='start' THEN"));checks++;
++assert.ok(sql.indexOf('RETURN previous.response')<sql.indexOf("IF action='start' THEN"));checks++;
++for(const marker of ['expected_allocated_quantity','expected_quantity','blocked_reason',"(source->>'quantity')::integer"]){assert.ok(startSql.includes(marker));checks++;}
++assert.ok(!sql.includes('UNIQUE(source_kind,source_id)'));checks++;
++assert.match(sql,/CREATE UNIQUE INDEX quality_workflow_outsource_once[\s\S]*?WHERE source_kind='OUTSOURCE'/);checks++;
++const output=`通過 ${checks} 項：5+5分批、零剩餘、同ID重試、不同ID重複／並發、過期畫面、舊job、明確歷史分配、不明legacy阻擋、關聯明細不雙扣及OUTSOURCE整單一次。\n來源CTE經最小語法轉換於SQLite記憶體執行；交易以序列化mock＋SQL鎖／冪等靜態檢查，未執行PostgreSQL交易或正式DB。\n`;
++writeFileSync('/workspace/backups/night-20261203/batch2/regression.txt',output);console.log(output);
+--- /dev/null
++++ b/app/frontend/scripts/verify-quality-pouring-before.mjs
+@@ -0,0 +1,18 @@
++import assert from 'node:assert/strict';
++import { readFileSync, writeFileSync } from 'node:fs';
++import vm from 'node:vm';
++import ts from 'typescript';
++const baseline = '/workspace/backups/night-20261203/batch2/restore-check/app/frontend/';
++const source = readFileSync(baseline + 'src/lib/qualityWorkflow.ts', 'utf8');
++const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
++const context = vm.createContext({ exports: {}, require: name => { assert.equal(name, './supabase'); return { supabase: {} }; } });
++vm.runInContext(code, context);
++const jobs = [{ source_kind: 'CASTING', source_id: 'batch', quantity: 5, stage: 'COMPLETED' }];
++const snapshot = { jobs, sources: [{ source_kind: 'CASTING', source_id: 'batch', quantity: 10 }] };
++assert.equal(context.exports.pendingQualitySources(snapshot).length, 0);
++const sql = readFileSync(baseline + 'supabase_quality_workflow.sql', 'utf8');
++assert.ok(sql.includes('UNIQUE(source_kind,source_id)'));
++assert.ok(sql.includes("IF EXISTS(SELECT 1 FROM public.quality_workflow_jobs WHERE source_kind=source->>'source_kind'"));
++const report = '修改前重現：已開檢完成5件、累計澆注增至10件，原始前端過濾掉同來源，待檢清單0筆。SQL草案另有來源唯一約束及start已有job拒絕，第二批不能開檢。\n3項斷言通過；執行原始TS與SQL靜態檢查，未執行PostgreSQL或正式DB。\n';
++writeFileSync('/workspace/backups/night-20261203/batch2/reproduction.txt', report);
++console.log(report);

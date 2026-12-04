@@ -1,0 +1,2 @@
+通過 39 項：5+5分批、零剩餘、同ID重試、不同ID重複／並發、過期畫面、舊job、明確歷史分配、不明legacy阻擋、關聯明細不雙扣及OUTSOURCE整單一次。
+來源CTE經最小語法轉換於SQLite記憶體執行；交易以序列化mock＋SQL鎖／冪等靜態檢查，未執行PostgreSQL交易或正式DB。

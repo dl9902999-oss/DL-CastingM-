@@ -1,0 +1,130 @@
+--- a/src/lib/pouringData.ts
++++ b/src/lib/pouringData.ts
+@@ -13,7 +13,7 @@
+     return { id, melt_id: meltId, batch_id: row.batch_id, batch_no: row.batch_no, customer: row.customer, product_name: row.product_name, material: row.material, quantity: row.quantity, estimated_weight: row.estimated_weight, estimated_pouring_weight: row.estimated_pouring_weight, pouring_weights: [...row.pouring_weights], total_pouring_weight: total, avg_pouring_weight: count ? total/count : 0 };
+   });
+ }
+-export function batchPouringStatus(rows: Pick<MeltPouring,'batch_id'|'pouring_weights'>[], batchId: string, planned: number): 'none'|'partial'|'full' {
+-  const completed = rows.filter(r=>r.batch_id===batchId).reduce((sum,r)=>sum+r.pouring_weights.filter(w=>Number.isFinite(w)&&w>0).length,0);
++export function batchPouringStatus(rows: Pick<MeltPouring,'batch_id'|'quantity'>[], batchId: string, planned: number): 'none'|'partial'|'full' {
++  const completed = rows.filter(r=>r.batch_id===batchId).reduce((sum,r)=>sum+(Number.isSafeInteger(r.quantity)&&r.quantity>0?r.quantity:0),0);
+   return completed===0 ? 'none' : planned>0 && completed>=planned ? 'full' : 'partial';
+ }
+--- a/src/pages/WorkOrders.tsx
++++ b/src/pages/WorkOrders.tsx
+@@ -1,5 +1,4 @@
+ import { readCloudPourings } from '@/lib/pouringService';
+-import { batchPouringStatus } from '@/lib/pouringData';
+ import type { MeltPouring } from '@/lib/supabaseStore';
+ import { useState, useEffect, useRef, useCallback } from 'react';
+ import { compareWorkOrders, type WorkOrderSort } from '@/lib/workOrderSorting';
+@@ -371,7 +370,6 @@
+     });
+     return () => { cancelled = true; };
+   }, [syncTrigger, toast]);
+-  const getBatchPouringStatus = (batchId: string) => batchPouringStatus(pourings || [], batchId, batches.find(b => b.id === batchId)?.quantity_planned || 0);
+ 
+   // Derive display status based on batch quantities and pouring status
+   const getDisplayStatus = (order: WorkOrder) => {
+@@ -379,29 +377,20 @@
+     if (pourings === null && order.status !== 'Cancelled') return { label: '澆注狀態待確認', cls: 'bg-zinc-600 text-zinc-300' };
+     if (order.status === 'Cancelled') return { label: '已取消', cls: 'bg-zinc-600 text-zinc-300' };
+ 
+-    // Check if all batches cover the order quantity (fully started)
++    const orderBatches = batches.filter(b => b.work_order_id === order.id);
++    const pouredByBatch = (batch: MoldingBatch) => Math.min(batch.quantity_planned,
++      (pourings || []).filter(row => row.batch_id === batch.id)
++        .reduce((sum, row) => sum + (Number.isSafeInteger(row.quantity) && row.quantity > 0 ? row.quantity : 0), 0));
++    const items = orderItems(order);
++    const allPoured = items.length > 0 && items.every(item => item.quantity > 0 && orderBatches
++      .filter(batch => itemMatches(order, item, batch.work_order_item_id))
++      .reduce((sum, batch) => sum + pouredByBatch(batch), 0) >= item.quantity);
++    if (allPoured) return { label: '已澆注完成', cls: 'bg-emerald-500/20 text-emerald-400' };
++    if (orderBatches.some(batch => pouredByBatch(batch) > 0)) return { label: '部分澆注', cls: 'bg-purple-500/20 text-purple-400' };
++
++    // 未選入已保存爐次的造模批次仍保留原造模進度。
+     if (order.status === 'Completed' || startedQty >= order.quantity) {
+-      // Get all batches for this order
+-      const orderBatches = batches.filter(b => b.work_order_id === order.id);
+       if (orderBatches.length === 0) return { label: '已完成', cls: 'bg-green-500/20 text-green-400' };
+-
+-      // Check pouring status for each batch
+-      let allPoured = true;
+-      let anyPoured = false;
+-      for (const batch of orderBatches) {
+-        const pouringStatus = getBatchPouringStatus(batch.id);
+-        if (pouringStatus === 'full') {
+-          anyPoured = true;
+-        } else if (pouringStatus === 'partial') {
+-          anyPoured = true;
+-          allPoured = false;
+-        } else {
+-          allPoured = false;
+-        }
+-      }
+-
+-      if (allPoured && anyPoured) return { label: '全部澆注', cls: 'bg-emerald-500/20 text-emerald-400' };
+-      if (anyPoured) return { label: '部分澆注', cls: 'bg-purple-500/20 text-purple-400' };
+ 
+       // Check if all batches have closing_photos (合模完成)
+       const allMoldClosed = orderBatches.every(b => b.closing_photos && b.closing_photos.length > 0);
+@@ -780,7 +769,7 @@
+                   <SelectItem value="造模中" className="text-zinc-200">造模中</SelectItem>
+                   <SelectItem value="合模完成" className="text-zinc-200">合模完成</SelectItem>
+                   <SelectItem value="部分澆注" className="text-zinc-200">部分澆注</SelectItem>
+-                  <SelectItem value="全部澆注" className="text-zinc-200">全部澆注</SelectItem>
++                  <SelectItem value="已澆注完成" className="text-zinc-200">已澆注完成</SelectItem>
+                   <SelectItem value="已完成" className="text-zinc-200">已完成</SelectItem>
+                   <SelectItem value="已取消" className="text-zinc-200">已取消</SelectItem>
+                 </SelectContent>
+--- a/scripts/verify-pouring-cloud.mjs
++++ b/scripts/verify-pouring-cloud.mjs
+@@ -7,8 +7,9 @@
+ const normalized=rules.preparePourings('m1',[draft]);assert.equal(normalized[0].total_pouring_weight,3570);assert.equal(normalized[0].avg_pouring_weight,1190);assert.deepEqual(draft.pouring_weights,[1180,1190,1200]);
+ assert.equal(rules.preparePourings('m1',[{...draft,pouring_weights:[10,0,20]}])[0].avg_pouring_weight,15);
+ assert.throws(()=>rules.preparePourings('m1',[{...draft,pouring_weights:[1,-2,3]}]));assert.throws(()=>rules.preparePourings('m1',[{...draft,quantity:2}]));assert.throws(()=>rules.preparePourings('m1',[{...draft,estimated_weight:NaN}]));
+-assert.equal(rules.batchPouringStatus([{batch_id:'b1',pouring_weights:[10,0]},{batch_id:'b1',pouring_weights:[20]}],'b1',3),'partial');
+-assert.equal(rules.batchPouringStatus([{batch_id:'b1',pouring_weights:[10]},{batch_id:'b1',pouring_weights:[20,30]}],'b1',3),'full');
++assert.equal(rules.batchPouringStatus([{batch_id:'b1',quantity:2,pouring_weights:[0,0]}],'b1',3),'partial');
++assert.equal(rules.batchPouringStatus([{batch_id:'b1',quantity:1,pouring_weights:[0]},{batch_id:'b1',quantity:2,pouring_weights:[0,0]}],'b1',3),'full');
++assert.equal(rules.batchPouringStatus([],'b1',3),'none');
+ let rpcResponse={data:[],error:null},rpcCalls=0;
+ const storage=new Map([['melt_pouring_m1','LEGACY_UNCHANGED']]);
+ const localStorage={setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+--- /dev/null
++++ b/scripts/verify-order-pouring-link.mjs
+@@ -0,0 +1,34 @@
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import vm from 'node:vm';
++import ts from 'typescript';
++const transpile = text => ts.transpileModule(text,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
++const itemsContext=vm.createContext({exports:{}});
++vm.runInContext(transpile(readFileSync('src/lib/workOrderItems.ts','utf8')),itemsContext);
++const source=ts.createSourceFile('WorkOrders.tsx',readFileSync('src/pages/WorkOrders.tsx','utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
++let fn;
++const visit=node=>{if(ts.isVariableDeclaration(node)&&node.name.getText(source)==='getDisplayStatus')fn=node.initializer.getText(source);ts.forEachChild(node,visit);};visit(source);assert.ok(fn);
++function status(order,batches,pourings){
++ const ctx=vm.createContext({...itemsContext.exports,batches,pourings,getStartedQty:id=>batches.filter(b=>b.work_order_id===id).reduce((n,b)=>n+b.quantity_planned,0)});
++ vm.runInContext(transpile(`const getStatus=${fn};`),ctx);
++ return vm.runInContext('getStatus',ctx)(order).label;
++}
++const order={id:'w',quantity:10,status:'Completed'};
++const batch={id:'b',work_order_id:'w',quantity_planned:10,status:'Completed'};
++const row=quantity=>({batch_id:'b',quantity,pouring_weights:Array(quantity).fill(0)});
++assert.equal(status(order,[batch],[row(10)]),'已澆注完成');
++assert.equal(status(order,[batch],[row(5)]),'部分澆注');
++assert.equal(status(order,[batch],[row(5),row(5)]),'已澆注完成');
++assert.equal(status(order,[batch],[]),'已完成');
++assert.equal(status(order,[batch],null),'澆注狀態待確認');
++assert.equal(status({...order,status:'Cancelled'},[batch],[row(10)]),'已取消');
++assert.equal(status({...order,quantity:20},[batch],[row(10)]),'部分澆注');
++const multi={...order,items:[{id:'i1',quantity:5},{id:'i2',quantity:5}]};
++const batches=[{...batch,id:'b1',quantity_planned:5,work_order_item_id:'i1'},{...batch,id:'b2',quantity_planned:5,work_order_item_id:'i2'}];
++assert.equal(status(multi,batches,[{batch_id:'b1',quantity:10}]),'部分澆注');
++assert.equal(status(multi,batches,[{batch_id:'b1',quantity:5},{batch_id:'b2',quantity:5}]),'已澆注完成');
++assert.equal(status(multi,[{...batch,quantity_planned:10}],[row(10)]),'部分澆注');
++assert.ok(source.text.includes('value="已澆注完成"'));
++const melt=readFileSync('src/pages/MeltingManagement.tsx','utf8');assert.ok(melt.includes("b.status === 'Completed'"));assert.ok(melt.includes('await saveMeltBundle('));
++const sql=readFileSync('supabase_quality_workflow.sql','utf8');assert.ok(sql.includes('sum(p.quantity) AS total_quantity'));assert.ok(sql.includes('total_quantity-known_allocated'));
++console.log('通過：已保存數量即澆注完成、零重量、5+5、部分工單、取消／讀取未知、多品項不互相補量、篩選文字，以及待檢SQL來源契約。僅隔離mock與靜態契約，未操作正式DB。');

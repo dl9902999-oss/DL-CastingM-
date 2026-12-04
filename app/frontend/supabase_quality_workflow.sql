@@ -6,6 +6,9 @@ BEGIN;
 ALTER TABLE public.quality_inspections DROP CONSTRAINT IF EXISTS quality_inspections_type_check;
 ALTER TABLE public.quality_inspections ADD CONSTRAINT quality_inspections_type_check
  CHECK (type IN ('CASTING','OUTSOURCE','FAI','IPQC','FQC','OQC'));
+-- 未關聯job的歷史檢驗，僅接受經審核的來源消耗量；NULL表示未知，禁止猜測抽檢或重檢涵蓋量。
+ALTER TABLE public.quality_inspections ADD COLUMN quality_source_allocated_quantity integer
+ CHECK (quality_source_allocated_quantity>=0);
 CREATE TABLE public.quality_workflow_jobs (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  source_kind text NOT NULL CHECK (source_kind IN ('CASTING','OUTSOURCE')),
@@ -25,9 +28,12 @@ CREATE TABLE public.quality_workflow_jobs (
  result text CHECK (result IN ('PASS','FAIL','CONDITIONAL')),
  destination text CHECK (destination IN ('WAREHOUSE','SHIPMENT','OUTSOURCE')),
  destination_id uuid,
- created_at timestamptz NOT NULL DEFAULT now(),
- UNIQUE(source_kind,source_id)
+ created_at timestamptz NOT NULL DEFAULT now()
 );
+-- CASTING允許多次分配；OUTSOURCE仍是一張回廠單只開檢一次。
+CREATE UNIQUE INDEX quality_workflow_outsource_once ON public.quality_workflow_jobs(source_kind,source_id)
+ WHERE source_kind='OUTSOURCE';
+CREATE INDEX quality_workflow_source_allocation ON public.quality_workflow_jobs(source_kind,source_id);
 CREATE TABLE public.outsource_orders (
  id uuid PRIMARY KEY,
  outsource_no text NOT NULL UNIQUE,
@@ -71,22 +77,45 @@ END; $$;
 CREATE FUNCTION public.quality_workflow_sources() RETURNS jsonb
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path=public,pg_temp AS $$
  WITH selected AS (
-  SELECT p.batch_id::uuid AS batch_id,sum(p.quantity)::integer AS quantity
+  SELECT p.batch_id::uuid AS batch_id,sum(p.quantity) AS total_quantity,
+   sum(CASE WHEN p.quantity IS NULL OR p.quantity<0 OR p.quantity<>trunc(p.quantity) THEN 1 ELSE 0 END) AS invalid_count
   FROM public.melt_pourings p GROUP BY p.batch_id
- ), casting AS (
-  SELECT 'CASTING'::text AS source_kind,b.id AS source_id,b.batch_no AS source_no,b.id AS batch_id,
-   w.id AS work_order_id,coalesce(b.work_order_item_id,'legacy') AS work_order_item_id,
-   w.order_no,w.customer,b.product_name,b.material,s.quantity
-  FROM selected s JOIN public.molding_batches b ON b.id=s.batch_id JOIN public.work_orders w ON w.id=b.work_order_id
-  WHERE s.quantity>0 AND NOT EXISTS (
-   SELECT 1 FROM public.quality_inspections i WHERE i.batch_id=b.id AND i.type<>'OUTSOURCE'
+ ), assigned AS (
+  -- 所有階段均已占用來源數量，不能以合格數或是否已完成來釋放。
+  SELECT source_id,sum(quantity) AS allocated_quantity FROM public.quality_workflow_jobs
+  WHERE source_kind='CASTING' GROUP BY source_id
+ ), legacy AS (
+  SELECT i.batch_id,sum(i.quality_source_allocated_quantity) AS allocated_quantity,
+   sum(CASE WHEN i.quality_source_allocated_quantity IS NULL THEN 1 ELSE 0 END) AS unknown_count
+  FROM public.quality_inspections i
+  WHERE i.type<>'OUTSOURCE'
    AND NOT EXISTS (SELECT 1 FROM public.quality_workflow_jobs j WHERE j.inspection_id=i.id)
-  )
+  GROUP BY i.batch_id
+ ), balances AS (
+  SELECT b.id AS source_id,b.batch_no AS source_no,b.id AS batch_id,
+   w.id AS work_order_id,coalesce(b.work_order_item_id,'legacy') AS work_order_item_id,
+   w.order_no,w.customer,b.product_name,b.material,s.total_quantity,
+   coalesce(a.allocated_quantity,0)+coalesce(l.allocated_quantity,0) AS known_allocated,
+   CASE WHEN s.invalid_count>0 THEN '澆注數量無效，請先核對'
+    WHEN coalesce(l.unknown_count,0)>0 THEN '歷史檢驗分配量不明，需審核來源消耗量後才能再次開檢'
+    WHEN coalesce(a.allocated_quantity,0)+coalesce(l.allocated_quantity,0)>s.total_quantity THEN '已分配超過累計澆注量，請先核對'
+    ELSE NULL END AS blocked_reason
+  FROM selected s JOIN public.molding_batches b ON b.id=s.batch_id JOIN public.work_orders w ON w.id=b.work_order_id
+  LEFT JOIN assigned a ON a.source_id=b.id LEFT JOIN legacy l ON l.batch_id=b.id
+ ), casting AS (
+  SELECT 'CASTING'::text AS source_kind,source_id,source_no,batch_id,work_order_id,work_order_item_id,
+   order_no,customer,product_name,material,
+   CASE WHEN blocked_reason IS NULL THEN total_quantity-known_allocated ELSE 0 END AS quantity,
+   total_quantity,CASE WHEN blocked_reason IS NULL THEN known_allocated ELSE NULL END AS allocated_quantity,blocked_reason
+  FROM balances WHERE total_quantity>known_allocated OR blocked_reason IS NOT NULL
  ), returned AS (
   SELECT 'OUTSOURCE'::text AS source_kind,o.id AS source_id,o.outsource_no AS source_no,o.batch_id,
-   o.work_order_id,o.work_order_item_id,o.order_no,o.customer,o.product_name,o.material,o.quantity
+   o.work_order_id,o.work_order_item_id,o.order_no,o.customer,o.product_name,o.material,o.quantity,
+   o.quantity AS total_quantity,0 AS allocated_quantity,NULL::text AS blocked_reason
   FROM public.outsource_orders o WHERE o.status='RETURNED'
- ) SELECT coalesce(jsonb_agg(to_jsonb(s)),'[]'::jsonb) FROM (SELECT * FROM casting UNION ALL SELECT * FROM returned) s;
+   AND NOT EXISTS (SELECT 1 FROM public.quality_workflow_jobs j WHERE j.source_kind='OUTSOURCE' AND j.source_id=o.id)
+ ), all_sources AS (SELECT * FROM casting UNION ALL SELECT * FROM returned)
+ SELECT coalesce(jsonb_agg(to_jsonb(s)),'[]'::jsonb) FROM all_sources s;
 $$;
 
 CREATE FUNCTION public.read_quality_workflow() RETURNS jsonb
@@ -97,7 +126,7 @@ BEGIN
   RAISE EXCEPTION '品質／委外流程未啟用：尚未完成存取授權';
  END IF;
  RETURN jsonb_build_object(
-  'contract_version',2,
+  'contract_version',3,
   'sources',public.quality_workflow_sources(),
   'jobs',coalesce((SELECT jsonb_agg(to_jsonb(j) ORDER BY j.created_at DESC) FROM public.quality_workflow_jobs j),'[]'::jsonb),
   'outsourcing',coalesce((SELECT jsonb_agg(to_jsonb(o) ORDER BY o.created_at DESC) FROM public.outsource_orders o),'[]'::jsonb),
@@ -126,8 +155,12 @@ BEGIN
   SELECT value INTO source FROM jsonb_array_elements(public.quality_workflow_sources())
    WHERE value->>'source_kind'=p_command->>'source_kind' AND value->>'source_id'=p_command->>'source_id';
   IF source IS NULL THEN RAISE EXCEPTION '來源不在待檢驗清單，請重新讀取'; END IF;
-  IF EXISTS(SELECT 1 FROM public.quality_workflow_jobs WHERE source_kind=source->>'source_kind' AND source_id=(source->>'source_id')::uuid) THEN
-   RAISE EXCEPTION '此來源已開始檢驗，請重新讀取';
+  IF source->>'blocked_reason' IS NOT NULL THEN RAISE EXCEPTION '%',source->>'blocked_reason'; END IF;
+  IF (source->>'quantity')::numeric<=0 THEN RAISE EXCEPTION '此來源沒有剩餘待檢數量'; END IF;
+  -- 鎖內重算，且比對使用者看到的分配游標與剩餘量；舊畫面不能消耗後來新增的澆注。
+  IF (p_command->>'expected_allocated_quantity')::numeric IS DISTINCT FROM (source->>'allocated_quantity')::numeric
+   OR (p_command->>'expected_quantity')::numeric IS DISTINCT FROM (source->>'quantity')::numeric THEN
+   RAISE EXCEPTION '待檢分配量已變更，請重新讀取核對；不可用舊內容開始另一批檢驗';
   END IF;
   INSERT INTO public.quality_workflow_jobs(source_kind,source_id,source_no,batch_id,work_order_id,work_order_item_id,order_no,customer,product_name,material,quantity)
   VALUES(source->>'source_kind',(source->>'source_id')::uuid,source->>'source_no',(source->>'batch_id')::uuid,(source->>'work_order_id')::uuid,

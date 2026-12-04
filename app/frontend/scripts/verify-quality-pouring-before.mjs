@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+const baseline = '/workspace/backups/night-20261203/batch2/restore-check/app/frontend/';
+const source = readFileSync(baseline + 'src/lib/qualityWorkflow.ts', 'utf8');
+const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+const context = vm.createContext({ exports: {}, require: name => { assert.equal(name, './supabase'); return { supabase: {} }; } });
+vm.runInContext(code, context);
+const jobs = [{ source_kind: 'CASTING', source_id: 'batch', quantity: 5, stage: 'COMPLETED' }];
+const snapshot = { jobs, sources: [{ source_kind: 'CASTING', source_id: 'batch', quantity: 10 }] };
+assert.equal(context.exports.pendingQualitySources(snapshot).length, 0);
+const sql = readFileSync(baseline + 'supabase_quality_workflow.sql', 'utf8');
+assert.ok(sql.includes('UNIQUE(source_kind,source_id)'));
+assert.ok(sql.includes("IF EXISTS(SELECT 1 FROM public.quality_workflow_jobs WHERE source_kind=source->>'source_kind'"));
+const report = '修改前重現：已開檢完成5件、累計澆注增至10件，原始前端過濾掉同來源，待檢清單0筆。SQL草案另有來源唯一約束及start已有job拒絕，第二批不能開檢。\n3項斷言通過；執行原始TS與SQL靜態檢查，未執行PostgreSQL或正式DB。\n';
+writeFileSync('/workspace/backups/night-20261203/batch2/reproduction.txt', report);
+console.log(report);

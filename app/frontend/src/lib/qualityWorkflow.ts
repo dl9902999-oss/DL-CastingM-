@@ -45,15 +45,20 @@ export interface OutsourceOrder extends Omit<QualitySource, 'source_kind' | 'sou
   source_job_id: string | null;
   created_at: string;
 }
+export interface QualityPendingSource extends QualitySource {
+  total_quantity: number;
+  allocated_quantity: number | null;
+  blocked_reason: string | null;
+}
 export interface WorkflowSnapshot {
-  contract_version: 2;
-  sources: QualitySource[];
+  contract_version: 3;
+  sources: QualityPendingSource[];
   jobs: QualityJob[];
   outsourcing: OutsourceOrder[];
   orders: WorkOrder[];
 }
 export type WorkflowCommand =
-  | { action: 'start'; source_kind: QualitySource['source_kind']; source_id: string }
+  | { action: 'start'; source_kind: QualitySource['source_kind']; source_id: string; expected_allocated_quantity: number; expected_quantity: number }
   | { action: 'save_draft'; job_id: string; draft: QualityDraft }
   | { action: 'approve'; job_id: string }
   | { action: 'complete'; job_id: string; inspection: Partial<QualityInspection> }
@@ -67,9 +72,21 @@ export function qualityJobsForList(jobs: QualityJob[], list: QualityJobList): Qu
     : job.stage === (list === 'progress' ? 'IN_PROGRESS' : 'COMPLETED'));
 }
 
-export function pendingQualitySources(snapshot: WorkflowSnapshot): QualitySource[] {
-  const used = new Set(snapshot.jobs.map(job => `${job.source_kind}:${job.source_id}`));
-  return snapshot.sources.filter(source => !used.has(`${source.source_kind}:${source.source_id}`));
+export function pendingQualitySources(snapshot: WorkflowSnapshot): QualityPendingSource[] {
+  const usedOutsources = new Set(snapshot.jobs.filter(job => job.source_kind === 'OUTSOURCE').map(job => job.source_id));
+  // CASTING的quantity已由伺服器扣除所有歷次分配；不能再按來源ID去重或再次扣量。
+  return snapshot.sources.filter(source => source.source_kind === 'CASTING'
+    ? !!source.blocked_reason || source.quantity > 0
+    : source.quantity > 0 && !usedOutsources.has(source.source_id));
+}
+
+export function qualityStartCommand(source: QualityPendingSource): WorkflowCommand {
+  if (source.blocked_reason || source.allocated_quantity === null || !Number.isSafeInteger(source.allocated_quantity)
+    || source.allocated_quantity < 0 || !Number.isSafeInteger(source.quantity) || source.quantity <= 0) {
+    throw new Error(source.blocked_reason || '來源分配量無效，請重新讀取核對。');
+  }
+  return { action: 'start', source_kind: source.source_kind, source_id: source.source_id,
+    expected_allocated_quantity: source.allocated_quantity, expected_quantity: source.quantity };
 }
 
 function workflowError(message: string): Error {
@@ -84,8 +101,8 @@ export async function readQualityWorkflow(): Promise<WorkflowSnapshot> {
   if (!data || !['sources', 'jobs', 'outsourcing', 'orders'].every(key => Array.isArray(data[key]))) {
     throw new Error('品質／委外清單回應不完整，請重新讀取。');
   }
-  if (data.contract_version !== 2) {
-    throw new Error('品質流程版本尚未更新，草稿保存與獨立核可尚未啟用；請由管理員審核新版資料庫支援。');
+  if (data.contract_version !== 3) {
+    throw new Error('品質流程版本尚未更新，分次澆注剩餘量分配尚未啟用；請由管理員審核新版資料庫支援。');
   }
   return data as WorkflowSnapshot;
 }

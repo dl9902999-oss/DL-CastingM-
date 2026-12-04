@@ -13,9 +13,9 @@
 - complete 才建立 quality_inspections 明細並移入 COMPLETED「檢驗完成（待核可）」。沿用既有合格／條件放行／不合格計算規則。
 - approve 是獨立命令，只將合格／條件放行且有合格數量的工作移入 APPROVED「已核可」，記錄 approved_at，不建立任何去向單據。
 - 「已核可」清單同時包含 APPROVED（待選去向）與 RELEASED（已處置）。只有 APPROVED 可以 release，整筆合格數量選擇委外加工／熱處理、入庫或直接出貨；取消去向選擇不影響已核可狀態，已處置不提供重複產單按鈕。
-- read_quality_workflow 必須回傳 contract_version=2；缺少或舊版本會阻擋操作，避免前端誤用舊版核可即產單的契約。
+- read_quality_workflow 必須回傳 contract_version=3；缺少或舊版本會阻擋操作。待檢來源 quantity 已是剩餘量，另含 total_quantity、allocated_quantity、blocked_reason；start 攜帶 expected_allocated_quantity 與 expected_quantity，鎖內重算後比對，防止舊畫面消耗新澆注數量。
 - 委外製造直接選取工單品項，無需造模批次；目前回廠採整筆登記。所有委外回廠都需再次進入待檢驗。
-- 舊檢驗紀錄保留；已有歷史鑄件檢驗的批次不自動重建新待檢工作，避免重複檢驗。新流程明細使用 QWF- 前綴並禁止透過舊入口編輯／刪除／重複放行。
+- 舊檢驗紀錄保留；歷史來源分配量明確時扣除，不明時阻擋該批並提示核對。新流程明細使用 QWF- 前綴並禁止透過舊入口編輯／刪除／重複放行。
 - 新頁面路由 /outsourcing，導覽位於品質檢驗後。明確設定頁面權限的既有帳號不自動擴權；由管理員依既有權限流程配置。
 
 ## 資料庫審核門檻
@@ -29,10 +29,12 @@
 4. 確認舊路徑對新流程資料的寫入與核可限制，尤其 legacy 整表同步、檢驗明細修改、核可產單和跨裝置狀態競態；不得以頁面按鈕停用取代資料庫約束。
 5. 委外製造建立時檢查既有造模與委外總量。仍須審核後續從舊造模入口新增／修改，以及工單減量／刪品項的雙向約束，避免不同入口重新占用同一數量。
 6. 沒有造模批次的委外製造成品可產生 batch_id 為 null 的入庫紀錄；既有入庫頁會顯示來源單號，但舊入庫編輯表單要求造模批次。此相容限制須於上線審核確認，不應偽造造模批次。
-7. 此版本按造模批次建立一次待檢工作。開始檢驗後如又增加同批次澆注選取，新增數量不會自動成為第二筆工作；上線前須確認現場批次是否會分次增量送檢。
+7. 分次澆注以累計澆注減所有階段 CASTING job.quantity 及已審核歷史來源分配量計算，可同批多次開檢。關聯 job 的 inspection 不再次扣量；OUTSOURCE 保留部分唯一索引、整單一次。未關聯 job 的歷史檢驗新增 quality_source_allocated_quantity，預設 NULL 代表未知並明確阻擋該批；不得用 inspected_quantity、pass_quantity 或抽檢數猜測來源消耗量。審核者確認不重疊後才可另行設定，重檢已涵蓋量可明確記0；本批不回填、不授權、不執行SQL。已有舊表的環境須另行審核移除全來源唯一約束及建立部分索引的升級步驟，此初始化草案不可直接重跑。
 8. read_quality_workflow 採整份快照，尚未做大量正式資料性能測試；本輪沒有變更既有 realtime 訂閱，可透過重新讀取取得最新狀態。
 
 ## 驗證結果
+- 夜間第2批：39項分次澆注回歸、第1批31項重試回歸、既有品質／權限回歸、原設定tsc/lint/build通過；來源CTE經最小語法轉換在SQLite記憶體執行，交易僅序列化mock與靜態檢查，不等於PostgreSQL執行驗證。備份與證據：/workspace/backups/night-20261203/batch2/。
+- 以下為先前四階段版本驗證紀錄：
 - 本輪 node scripts/verify-quality-workflow.mjs 通過：七類服務命令、版本阻擋、四清單歸類、原始表單草稿保存／續編／照片量測保留／失敗保留輸入／完成判定、核可及三去向分離、hook同ID重試／連點保護、頁面權限；SQL僅靜態檢查。
 - 本輪 npx tsc -p tsconfig.app.json --noEmit、pnpm run lint、pnpm run build 通過；測試容器重複宣告問題已修正後重新執行。
 - 既有 Browserslist 過期與 bundle 大小警告不屬本輪改動。

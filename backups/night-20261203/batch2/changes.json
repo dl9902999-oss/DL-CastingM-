@@ -1,0 +1,37 @@
+[
+  {
+    "path": "app/frontend/QUALITY_WORKFLOW_HANDOFF.md",
+    "bytes": 6654,
+    "sha256": "b423a6caf43b7a77fe9658d67dbf08f052091e50d50c553a2ba6a0901cfae08b"
+  },
+  {
+    "path": "app/frontend/supabase_quality_workflow.sql",
+    "bytes": 19047,
+    "sha256": "4a04dd619f765231dd26b915a3b86af62cf0c907d4aac564eb452233cd5d8b32"
+  },
+  {
+    "path": "app/frontend/scripts/verify-quality-workflow.mjs",
+    "bytes": 13085,
+    "sha256": "1f23cefc5568a31fb0317edc6d81df36827fbb5768eea9264693bba4a3d8fd4f"
+  },
+  {
+    "path": "app/frontend/src/components/QualityWorkflowBoard.tsx",
+    "bytes": 12679,
+    "sha256": "0ec3944afe5a0cbb06ed6569815141d74a431b5be65a97663d0692f0cc14a462"
+  },
+  {
+    "path": "app/frontend/src/lib/qualityWorkflow.ts",
+    "bytes": 5577,
+    "sha256": "4dcaaa72e2de38cf8c801dbe54cce9abfab315799c6ee76988b31add0bc5de1e"
+  },
+  {
+    "path": "app/frontend/scripts/verify-quality-pouring.mjs",
+    "bytes": 8790,
+    "sha256": "8aed00990def6a9b0ce73cdf6dacffb9a880ae715efb8f5eff09a6f4ddba6b72"
+  },
+  {
+    "path": "app/frontend/scripts/verify-quality-pouring-before.mjs",
+    "bytes": 1566,
+    "sha256": "c650a000466e1cbecd4fae98614f0a7d211c6e4bad8fd58841d08428df5884ed"
+  }
+]

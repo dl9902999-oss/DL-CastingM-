@@ -7,8 +7,9 @@ const draft={batch_id:'b1',batch_no:'B1',customer:'C',product_name:'P',material:
 const normalized=rules.preparePourings('m1',[draft]);assert.equal(normalized[0].total_pouring_weight,3570);assert.equal(normalized[0].avg_pouring_weight,1190);assert.deepEqual(draft.pouring_weights,[1180,1190,1200]);
 assert.equal(rules.preparePourings('m1',[{...draft,pouring_weights:[10,0,20]}])[0].avg_pouring_weight,15);
 assert.throws(()=>rules.preparePourings('m1',[{...draft,pouring_weights:[1,-2,3]}]));assert.throws(()=>rules.preparePourings('m1',[{...draft,quantity:2}]));assert.throws(()=>rules.preparePourings('m1',[{...draft,estimated_weight:NaN}]));
-assert.equal(rules.batchPouringStatus([{batch_id:'b1',pouring_weights:[10,0]},{batch_id:'b1',pouring_weights:[20]}],'b1',3),'partial');
-assert.equal(rules.batchPouringStatus([{batch_id:'b1',pouring_weights:[10]},{batch_id:'b1',pouring_weights:[20,30]}],'b1',3),'full');
+assert.equal(rules.batchPouringStatus([{batch_id:'b1',quantity:2,pouring_weights:[0,0]}],'b1',3),'partial');
+assert.equal(rules.batchPouringStatus([{batch_id:'b1',quantity:1,pouring_weights:[0]},{batch_id:'b1',quantity:2,pouring_weights:[0,0]}],'b1',3),'full');
+assert.equal(rules.batchPouringStatus([],'b1',3),'none');
 let rpcResponse={data:[],error:null},rpcCalls=0;
 const storage=new Map([['melt_pouring_m1','LEGACY_UNCHANGED']]);
 const localStorage={setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};

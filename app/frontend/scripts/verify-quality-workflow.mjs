@@ -9,7 +9,7 @@ const load = (file,deps,globals={}) => {
 };
 let response, calls=[];
 const service=load('src/lib/qualityWorkflow.ts',{'./supabase':{supabase:{rpc:async(name,args)=>{calls.push({name,args});return response;}}}});
-const empty={contract_version:2,sources:[],jobs:[],outsourcing:[],orders:[]};
+const empty={contract_version:3,sources:[],jobs:[],outsourcing:[],orders:[]};
 response={data:empty,error:null};assert.equal((await service.readQualityWorkflow()).jobs.length,0);
 response={data:null,error:{code:'PGRST202',message:'schema cache'}};
 await assert.rejects(service.readQualityWorkflow,/尚未啟用/);
@@ -17,14 +17,14 @@ response={data:{jobs:[]},error:null};await assert.rejects(service.readQualityWor
 response={data:{...empty,contract_version:1},error:null};await assert.rejects(service.readQualityWorkflow,/版本尚未更新/);
 response={data:{...empty,contract_version:undefined},error:null};await assert.rejects(service.readQualityWorkflow,/版本尚未更新/);
 response={data:{id:'confirmed'},error:null};
-for(const command of [{action:'start',source_kind:'CASTING',source_id:'batch'},{action:'save_draft',job_id:'j',draft:{attachments:['data:image/jpeg;base64,example'],item_results:[]}},{action:'approve',job_id:'j'},{action:'complete',job_id:'j',inspection:{}},{action:'release',job_id:'j',destination:'SHIPMENT'},{action:'manufacture',work_order_id:'w',work_order_item_id:'i',quantity:2,supplier:'廠商'},{action:'return',outsource_id:'o'}]){
+for(const command of [{action:'start',source_kind:'CASTING',source_id:'batch',expected_allocated_quantity:0,expected_quantity:5},{action:'save_draft',job_id:'j',draft:{attachments:['data:image/jpeg;base64,example'],item_results:[]}},{action:'approve',job_id:'j'},{action:'complete',job_id:'j',inspection:{}},{action:'release',job_id:'j',destination:'SHIPMENT'},{action:'manufacture',work_order_id:'w',work_order_item_id:'i',quantity:2,supplier:'廠商'},{action:'return',outsource_id:'o'}]){
  assert.equal((await service.runQualityCommand(command,'request')).id,'confirmed');assert.equal(calls.at(-1).args.p_request_id,'request');assert.equal(calls.at(-1).args.p_command,command);
 }
 response={data:null,error:{message:'數量超限'}};await assert.rejects(()=>service.runQualityCommand({},'r'),/數量超限/);
 response={data:{},error:null};await assert.rejects(()=>service.runQualityCommand({},'r'),/未確認成功/);
-const sources=[{source_kind:'CASTING',source_id:'1'},{source_kind:'OUTSOURCE',source_id:'1'},{source_kind:'OUTSOURCE',source_id:'2'}];
-assert.equal(service.pendingQualitySources({...empty,sources,jobs:[{source_kind:'CASTING',source_id:'1'}]}).length,2);
-assert.equal(service.pendingQualitySources({...empty,sources,jobs:sources}).length,0);
+const sources=[{source_kind:'CASTING',source_id:'1',quantity:5},{source_kind:'OUTSOURCE',source_id:'1',quantity:5},{source_kind:'OUTSOURCE',source_id:'2',quantity:5}];
+assert.equal(service.pendingQualitySources({...empty,sources,jobs:[{source_kind:'CASTING',source_id:'1'}]}).length,3);
+assert.equal(service.pendingQualitySources({...empty,sources,jobs:sources}).length,1);
 
 // 原始hook以隔離React狀態容器執行；沒有載入真Supabase、fetch或瀏覽器。
 let slots=[],cursor=0,effects=[],messages=[],requests=[],readFails=false,writeFails=false,deferred=null,uuid=0;
@@ -107,11 +107,11 @@ assert.equal(access.canAccessPage({role:'Warehouse'},'/outsourcing'),false);
 assert.equal(access.canAccessPage({role:'Admin',permissions:[]},'/outsourcing'),false);
 assert.equal(access.canAccessPage({role:'Production',permissions:['/outsourcing']},'/outsourcing'),true);
 const sql=readFileSync('supabase_quality_workflow.sql','utf8');
-for(const marker of ["UNIQUE(source_kind,source_id)","SECURITY INVOKER","ENABLE ROW LEVEL SECURITY","previous.command IS DISTINCT FROM p_command","job.stage<>required_stage","status='RETURNED'","public.melt_pourings","'MANUFACTURING'","source_job_id uuid UNIQUE"]){assert.ok(sql.includes(marker),marker);}
+for(const marker of ["CREATE UNIQUE INDEX quality_workflow_outsource_once","SECURITY INVOKER","ENABLE ROW LEVEL SECURITY","previous.command IS DISTINCT FROM p_command","job.stage<>required_stage","status='RETURNED'","public.melt_pourings","'MANUFACTURING'","source_job_id uuid UNIQUE"]){assert.ok(sql.includes(marker),marker);}
 assert.ok(!sql.includes('USING (true)'));assert.ok(!sql.includes('SECURITY DEFINER'));
 const approveSql=sql.split("ELSIF action='approve' THEN")[1].split("ELSIF action='complete' THEN")[0];
 assert.ok(approveSql.includes("stage='APPROVED'"));assert.ok(!approveSql.includes('INSERT INTO'));
 const draftSql=sql.split("IF action='save_draft' THEN")[1].split("ELSIF action='approve' THEN")[0];
 assert.ok(draftSql.includes('draft=payload,draft_updated_at=now()'));assert.ok(!draftSql.includes("stage='COMPLETED'"));assert.ok(!draftSql.includes('INSERT INTO'));
-assert.ok(sql.includes("WHEN action='approve' THEN 'COMPLETED' ELSE 'APPROVED'"));assert.ok(sql.includes("'contract_version',2"));
+assert.ok(sql.includes("WHEN action='approve' THEN 'COMPLETED' ELSE 'APPROVED'"));assert.ok(sql.includes("'contract_version',3"));
 console.log('通過：七類服務命令、版本阻擋、四清單歸類、原始表單草稿保存／續編／照片與量測保留／失敗保留輸入／完成判定、核可與三去向分離、hook同ID重試及連點保護、權限回歸。SQL僅靜態契約檢查，未執行資料庫交易。');

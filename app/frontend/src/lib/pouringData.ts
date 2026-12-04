@@ -13,7 +13,7 @@ export function preparePourings(meltId: string, rows: PouringDraft[]) {
     return { id, melt_id: meltId, batch_id: row.batch_id, batch_no: row.batch_no, customer: row.customer, product_name: row.product_name, material: row.material, quantity: row.quantity, estimated_weight: row.estimated_weight, estimated_pouring_weight: row.estimated_pouring_weight, pouring_weights: [...row.pouring_weights], total_pouring_weight: total, avg_pouring_weight: count ? total/count : 0 };
   });
 }
-export function batchPouringStatus(rows: Pick<MeltPouring,'batch_id'|'pouring_weights'>[], batchId: string, planned: number): 'none'|'partial'|'full' {
-  const completed = rows.filter(r=>r.batch_id===batchId).reduce((sum,r)=>sum+r.pouring_weights.filter(w=>Number.isFinite(w)&&w>0).length,0);
+export function batchPouringStatus(rows: Pick<MeltPouring,'batch_id'|'quantity'>[], batchId: string, planned: number): 'none'|'partial'|'full' {
+  const completed = rows.filter(r=>r.batch_id===batchId).reduce((sum,r)=>sum+(Number.isSafeInteger(r.quantity)&&r.quantity>0?r.quantity:0),0);
   return completed===0 ? 'none' : planned>0 && completed>=planned ? 'full' : 'partial';
 }
