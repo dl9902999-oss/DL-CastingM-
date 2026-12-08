@@ -2,6 +2,8 @@ import React, { createContext, useContext, useState, useEffect, ReactNode } from
 import { UserProfile } from '@/lib/types';
 import { getCurrentUser, login as storeLogin, logout as storeLogout, initDemoUsers } from '@/lib/store';
 import { dsLogin } from '@/lib/dataService';
+import { supabase } from '@/lib/supabase';
+import { createVerifiedAuth } from '@/lib/verifiedAuth';
 
 interface AuthContextType {
   user: UserProfile | null;
@@ -21,21 +23,62 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     initDemoUsers();
     const currentUser = getCurrentUser();
     setUser(currentUser);
-    setIsLoading(false);
+    let cancelled = false;
+    const verifiedAuth = createVerifiedAuth(supabase);
+
+    void (async () => {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (sessionData.session) {
+          if (!currentUser) {
+            await verifiedAuth.clearCloudSession();
+          } else {
+            const cloudProfile = await verifiedAuth.currentProfile(currentUser);
+            if (cloudProfile.employee_id !== currentUser.employee_id) {
+              await verifiedAuth.clearCloudSession();
+            } else if (!cancelled) {
+              localStorage.setItem('foundry_current_user', JSON.stringify(cloudProfile));
+              setUser(cloudProfile);
+            }
+          }
+        }
+      } catch {
+        // A stale or unmapped cloud session must never grant quality access.
+        await verifiedAuth.clearCloudSession().catch(() => undefined);
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    })();
+
+    return () => { cancelled = true; };
   }, []);
 
   const login = async (employeeId: string, password: string): Promise<{ success: boolean; error?: string }> => {
     // Ensure demo users exist before attempting login
     initDemoUsers();
 
+    const verifiedAuth = createVerifiedAuth(supabase);
+    // Do not allow a previous employee's cloud token to survive a new local login.
+    await verifiedAuth.clearCloudSession().catch(() => undefined);
+
     try {
       // Try Supabase login first (dsLogin handles fallback to localStorage internally)
       const loggedInUser = await dsLogin(employeeId, password);
       if (loggedInUser) {
+        let activeUser = loggedInUser;
+        let cloudWarning: string | undefined;
+        try {
+          activeUser = await verifiedAuth.loginEmployee(employeeId, password);
+        } catch {
+          // Preserve the original login path. Cloud-only operations remain
+          // fail-closed until a trusted employee/auth membership is configured.
+          await verifiedAuth.clearCloudSession().catch(() => undefined);
+          cloudWarning = '員工登入成功；此帳號尚未連結雲端品質權限，品質雲端功能暫不可用。';
+        }
         // Save to localStorage for session persistence
-        localStorage.setItem('foundry_current_user', JSON.stringify(loggedInUser));
-        setUser(loggedInUser);
-        return { success: true };
+        localStorage.setItem('foundry_current_user', JSON.stringify(activeUser));
+        setUser(activeUser);
+        return { success: true, error: cloudWarning };
       }
       return { success: false, error: '員工編號或密碼錯誤' };
     } catch (err: unknown) {
@@ -55,6 +98,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
+    void supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
     storeLogout();
     setUser(null);
   };

@@ -1,0 +1,4 @@
+[functions.employee-login]
+# Public login endpoint: it verifies the existing employee mapping, uses
+# Supabase Auth to check the entered password, and applies database rate limits.
+verify_jwt = false

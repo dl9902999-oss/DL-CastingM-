@@ -7,9 +7,10 @@ CREATE TABLE public.employee_memberships (
   employee_id text NOT NULL UNIQUE CHECK (employee_id ~ '^[A-Z][A-Z0-9_-]{1,31}$'),
   name text NOT NULL CHECK (length(trim(name)) > 0),
   role text NOT NULL CHECK (role IN ('Admin','Production','QC','Warehouse')),
+  legacy_password_bound_at timestamptz,
   permissions text[] NOT NULL DEFAULT '{}' CHECK (
     array_position(permissions, NULL) IS NULL AND
-    permissions <@ ARRAY['/dashboard','/customers','/work-orders','/molding',
+    permissions <@ ARRAY['/dashboard','/customers','/suppliers','/outsourcing','/work-orders','/molding',
       '/melting-management','/quality','/warehouse','/shipment','/mold-management',
       '/traceability','/sync-history','/user-management','/sync-verify']::text[] AND
     (role = 'Admin' OR NOT (permissions && ARRAY['/user-management','/sync-verify']::text[]))

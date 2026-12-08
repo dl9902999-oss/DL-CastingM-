@@ -75,7 +75,9 @@ export function useQualityWorkflow(trigger?: unknown) {
       setError('');
       return true;
     } catch (err) {
-      if (version === generation.current) setError(err instanceof Error ? err.message : '清單讀取失敗，請重新讀取。');
+      if (version !== generation.current) return false;
+      setSnapshot(null);
+      setError(err instanceof Error ? err.message : '清單讀取失敗，請重新讀取。');
       return false;
     } finally {
       if (version === generation.current) setLoading(false);

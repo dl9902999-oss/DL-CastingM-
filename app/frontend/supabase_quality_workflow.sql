@@ -1,6 +1,5 @@
--- 待 Codex／資料庫管理員審核；本檔尚未套用，禁止直接在正式環境執行。
--- SECURITY INVOKER + RLS：不新增寬鬆存取政策，不沿用前端角色作為資料庫授權。
--- 安裝前須確認現有實際 schema、登入機制及角色政策；先在隔離資料庫驗證。
+-- Reviewed against production schema on 2026-12-04. Run once, transactionally.
+-- Only active-role employee memberships with the required page permission may call the public workflow RPCs.
 BEGIN;
 -- 舊版結構僅允許 FAI/IPQC/FQC/OQC；擴充但不移除歷史類型。
 ALTER TABLE public.quality_inspections DROP CONSTRAINT IF EXISTS quality_inspections_type_check;
@@ -53,13 +52,14 @@ CREATE TABLE public.quality_workflow_requests (
  id uuid PRIMARY KEY,
  command jsonb NOT NULL,
  response jsonb NOT NULL,
+ actor_id uuid NOT NULL REFERENCES auth.users(id),
  created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE public.quality_workflow_jobs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.outsource_orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.quality_workflow_requests ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.quality_workflow_jobs, public.outsource_orders, public.quality_workflow_requests FROM PUBLIC, anon, authenticated;
--- 不在此授權任何業務寫入。審核者必須另行配置對應身分的 GRANT 與 RLS 政策。
+-- Workflow writes are exposed only through the membership-checked RPC below.
 
 CREATE FUNCTION public.quality_order_item(p_order public.work_orders, p_item_id text) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=public,pg_temp AS $$
@@ -77,7 +77,7 @@ END; $$;
 CREATE FUNCTION public.quality_workflow_sources() RETURNS jsonb
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path=public,pg_temp AS $$
  WITH selected AS (
-  SELECT p.batch_id::uuid AS batch_id,sum(p.quantity) AS total_quantity,
+  SELECT p.batch_id AS batch_id,sum(p.quantity) AS total_quantity,
    sum(CASE WHEN p.quantity IS NULL OR p.quantity<0 OR p.quantity<>trunc(p.quantity) THEN 1 ELSE 0 END) AS invalid_count
   FROM public.melt_pourings p GROUP BY p.batch_id
  ), assigned AS (
@@ -100,7 +100,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path=public,pg_temp AS $$
     WHEN coalesce(l.unknown_count,0)>0 THEN '歷史檢驗分配量不明，需審核來源消耗量後才能再次開檢'
     WHEN coalesce(a.allocated_quantity,0)+coalesce(l.allocated_quantity,0)>s.total_quantity THEN '已分配超過累計澆注量，請先核對'
     ELSE NULL END AS blocked_reason
-  FROM selected s JOIN public.molding_batches b ON b.id=s.batch_id JOIN public.work_orders w ON w.id=b.work_order_id
+  FROM selected s JOIN public.molding_batches b ON b.id::text=s.batch_id JOIN public.work_orders w ON w.id=b.work_order_id
   LEFT JOIN assigned a ON a.source_id=b.id LEFT JOIN legacy l ON l.batch_id=b.id
  ), casting AS (
   SELECT 'CASTING'::text AS source_kind,source_id,source_no,batch_id,work_order_id,work_order_item_id,
@@ -119,8 +119,11 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path=public,pg_temp AS $$
 $$;
 
 CREATE FUNCTION public.read_quality_workflow() RETURNS jsonb
-LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=public,pg_temp AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
 BEGIN
+ IF NOT EXISTS (SELECT 1 FROM public.employee_memberships m WHERE m.auth_user_id=auth.uid() AND m.role IN ('Admin','Production','QC','Warehouse') AND m.permissions @> ARRAY['/quality']::text[]) THEN
+  RAISE EXCEPTION '請以已授權的正式帳號登入' USING ERRCODE='42501';
+ END IF;
  IF NOT has_table_privilege(current_user,'public.quality_workflow_jobs','SELECT')
  OR NOT has_table_privilege(current_user,'public.outsource_orders','SELECT') THEN
   RAISE EXCEPTION '品質／委外流程未啟用：尚未完成存取授權';
@@ -135,7 +138,7 @@ BEGIN
 END; $$;
 
 CREATE FUNCTION public.quality_workflow_command(p_request_id uuid,p_command jsonb) RETURNS jsonb
-LANGUAGE plpgsql SECURITY INVOKER SET search_path=public,pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
 DECLARE
  previous public.quality_workflow_requests%ROWTYPE;
  job public.quality_workflow_jobs%ROWTYPE;
@@ -143,11 +146,15 @@ DECLARE
  dest_id uuid; response jsonb; action text:=p_command->>'action'; destination text;
  qty integer; passed integer; defects integer; result text; used numeric; required_stage text;
 BEGIN
- IF p_request_id IS NULL OR jsonb_typeof(p_command)<>'object' THEN RAISE EXCEPTION '請求無效'; END IF;
+ IF NOT EXISTS (SELECT 1 FROM public.employee_memberships m WHERE m.auth_user_id=auth.uid() AND m.role IN ('Admin','Production','QC','Warehouse') AND (CASE WHEN action IN ('manufacture','return') THEN '/outsourcing' ELSE '/quality' END)=ANY(m.permissions)) THEN
+  RAISE EXCEPTION '請以已授權的正式帳號登入' USING ERRCODE='42501';
+ END IF;
+ IF p_request_id IS NULL OR jsonb_typeof(p_command) IS DISTINCT FROM 'object' THEN RAISE EXCEPTION '請求無效'; END IF;
  -- 統一序列化工作流交易，避免同一檢驗或委外單被不同裝置重複處理。
  PERFORM pg_advisory_xact_lock(72928403);
  SELECT * INTO previous FROM public.quality_workflow_requests WHERE id=p_request_id;
  IF FOUND THEN
+  IF previous.actor_id IS DISTINCT FROM auth.uid() THEN RAISE EXCEPTION '請求不屬於目前帳號' USING ERRCODE='42501'; END IF;
   IF previous.command IS DISTINCT FROM p_command THEN RAISE EXCEPTION '同一請求識別碼不可更換內容，請重新讀取核對'; END IF;
   RETURN previous.response;
  END IF;
@@ -242,9 +249,10 @@ BEGIN
   IF dest_id IS NULL THEN RAISE EXCEPTION '委外單已回廠或不存在，請重新讀取'; END IF;
  ELSE RAISE EXCEPTION '不支援的操作'; END IF;
  response:=jsonb_build_object('id',dest_id);
- INSERT INTO public.quality_workflow_requests(id,command,response) VALUES(p_request_id,p_command,response);
+ INSERT INTO public.quality_workflow_requests(id,command,response,actor_id) VALUES(p_request_id,p_command,response,auth.uid());
  RETURN response;
 END; $$;
 REVOKE ALL ON FUNCTION public.quality_order_item(public.work_orders,text), public.quality_workflow_sources(), public.read_quality_workflow(), public.quality_workflow_command(uuid,jsonb) FROM PUBLIC,anon,authenticated;
--- 由審核者另外配置執行權限及RLS；此檔不建立預設允許政策。
+GRANT EXECUTE ON FUNCTION public.read_quality_workflow(), public.quality_workflow_command(uuid,jsonb) TO authenticated;
+-- Helpers and direct table writes remain unavailable to browser roles.
 COMMIT;

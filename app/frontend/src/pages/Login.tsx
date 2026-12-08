@@ -85,6 +85,7 @@ export default function Login() {
               <Input
                 id="employeeId"
                 type="text"
+                autoComplete="username"
                 value={employeeId}
                 onChange={e => setEmployeeId(e.target.value)}
                 placeholder="輸入員工編號"
@@ -98,6 +99,7 @@ export default function Login() {
               <div className="relative">
                 <Input
                   id="password"
+                  autoComplete="current-password"
                   type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={e => setPassword(e.target.value)}

@@ -1,7 +1,24 @@
 # 品質檢驗／委外流程交接
 
-## 交付狀態
-前端與待審核 SQL 已完成程式接線；**尚未啟用正式業務流程**。沒有執行任何資料庫 SQL、migration、授權、部署或 remote push。
+## 最新部署核對（2026-12-08）
+
+- 正式品質 RPC 原因已確認並修復：兩個部署函式曾讀取不存在的 `employee_memberships.enabled` 欄位。已在 Supabase 對 `read_quality_workflow()` 與 `quality_workflow_command()` 作窄範圍交易式定義替換，使用有效角色及頁面權限判斷；修補後確認兩函式皆沒有 `m.enabled`。未修改員工映射列、權限列或業務資料。
+- 已部署 `employee-login` Edge Function，維持員工編號＋密碼登入。此函式以 service-role-only RPC 讀取既有映射，要求有效角色及 `/quality`，並交由 Supabase Auth 驗證密碼；不建立帳號、不改密碼、不回傳 Email。Function 設定的 legacy JWT 驗證已關閉，無效空請求在部署端回 `401` 通用錯誤。限流物件只存 HMAC 雜湊。
+- 已用唯讀交易模擬 A001 的 `authenticated` 呼叫 `read_quality_workflow()`，只回傳統計與指定單號布林值，並以 `ROLLBACK` 結束：待檢來源 2 筆，`MB-20261204-A01-00003` 在 `CASTING` 待檢來源內。未讀取其他訂單內容。
+- 尚未用真實登入工作階段驗收；沒有輸入或重設密碼。若員工原密碼與映射 Auth 帳號密碼不同，橋接會拒絕登入，不會自動變更密碼。
+- 本機驗證：品質流程、登入橋接、頁面權限 mock 回歸通過；TypeScript、相關 ESLint 與 Vite production build 通過。Vite 有既有約 3.72 MB 主 chunk 警告。未使用 Atoms 點數，未發布正式網站。GitHub 推送及本機同步待完成。
+
+## 原始核對（部署前；以下狀態以最新部署核對為準）
+
+- 正式 Supabase 的 `employee_memberships` 目前可見欄位為 `auth_user_id`、`employee_id`、`name`、`role`、`permissions`；A001 對照存在且含 `/quality`。資料表啟用 RLS，Table Editor 顯示僅有 `employee_read_own_active_membership` 政策，Data API 為停用。不要在用戶端直接讀取此表，也不要假設有 `enabled` 欄位。
+- 當時正式 Edge Functions 清單只有 `ocr-business-card`，沒有 `employee-login`，所以舊員工登入沒有 Supabase Auth 工作階段，雲端待檢清單無法讀取。此阻礙已由上方部署修正處理；真實員工登入尚待使用者自行驗收。
+- 已澆注來源讀取 `melt_pourings` 的彙總邏輯仍在品質 RPC 草案與前端；過往隔離回歸驗證 10 件澆注顯示 10 件待檢、已有 4 件已分配時剩 6 件。這不代表本機最新 SQL 已與正式部署版本一致。
+- 登入橋接維持員工編號＋密碼畫面，只以現有 `employee_memberships` 五欄位對照；只接受既有 `/quality` 權限；由 Supabase Auth 驗證密碼，向登入者回傳工作階段，不回傳 Email、不改密碼、不建立或啟用映射。後端 RPC 繼續負責每次讀寫的真實權限判斷。
+- `supabase_employee_login_bridge.sql` 只包含登入限流表與 service-role 專用 RPC（登入映射查詢及限流），沒有 `users_profile`、`enabled` 或映射變更；由於映射表標示 Data API 停用，函式不直接查表 REST。SQL 尚無獨立 PostgreSQL 測試，Edge Function 尚未做本機 Deno 原生型別檢查；正式部署狀態請以最上方最新核對為準。
+- 若該 Supabase Auth 帳號的密碼與員工原密碼不同，這個不重設密碼的橋接會拒絕登入；不會自動同步或覆蓋密碼。此差異尚未在真實帳號上驗證。
+
+## 部署前交付狀態（歷史紀錄）
+以下段落保留部署前的核對狀態；最新部署結果請以本文件最上方為準。此前 2026-12-04 記錄曾標示品質流程已部署。
 
 未取得資料庫變更授權，因此沒有自動新增 RLS 政策或給予存取權限。新的流程在缺少 RPC／權限時會提示尚未啟用，並停用提交；不使用假資料、不降級為本機成功或背景同步。
 
@@ -45,3 +62,14 @@
 
 前輪：/workspace/backups/quality-outsourcing-20261202T032324Z/before-change.tar.gz
 206檔逐檔讀回驗證通過；原出貨頁刷新失敗修正與既有鎖檔／圖片保留。
+
+## 員工登入與品質權限銜接草案（2026-12-07）
+
+> 下列為已被 2026-12-08 核對否決的舊草案紀錄，不代表目前程式或正式 schema。它依賴空的 `users_profile` 密碼資料與正式表中不存在的 `employee_memberships.enabled`，並會更改 Auth 密碼；不得部署或執行。請以本文件開頭的 2026-12-08 設計為準。
+
+- 登入畫面仍是員工編號＋原密碼。原本帳號管理的「品質檢驗」勾選仍決定頁面入口；雲端 RPC 另外要求已啟用的 Supabase 員工映射，缺少映射時只提供舊登入，不載入或保存品質資料。
+- 本機新增 `supabase/functions/employee-login/index.ts` 與 `supabase_employee_login_bridge.sql` 草案：只允許既有員工資料、預先建立且啟用的 `employee_memberships` 對照；首次驗證後把原密碼綁到該既有 Auth 帳號，不建立帳號、不寄信、不返回密碼。未預先授權的員工不會自動取得雲端身分。
+- 帳號管理的角色與白名單路徑由資料庫觸發器同步到相同員工的映射。撤除 `/quality` 即撤除雲端 RPC 權限；此同步不會把停用映射重新啟用。密碼改動會要求重新綁定。版本比對避免使用過期帳號資料完成綁定。
+- 登入端點需要套用 `supabase/config.toml` 中的 `verify_jwt = false`，因此端點有帳號及來源 IP 雜湊限流，成功登入會清除計數；資料庫綁定函式只給 `service_role`，匿名角色不能呼叫綁定函式。
+- **以上只在本機，未推送、未部署、未套用正式 SQL。** Deno 執行環境不在此工作區，Edge Function 尚未做原生 Deno 型別檢查；函式邏輯以 Node mock 測試。PGlite 隔離交易／權限案例通過，不等於 Supabase 正式 schema/RLS 驗收。Vite build 通過，既有主 chunk 約 3.7 MB 警告仍存在。
+- 正式環境啟用前必須先稽核並修正 `users_profile.password` 的現有明文儲存／讀取政策，確認正式表欄位與員工 Auth 映射，並在隔離 Supabase 測試完整登入、員工停用、撤權與密碼變更。不可直接把此初始化草案部署到正式資料庫。

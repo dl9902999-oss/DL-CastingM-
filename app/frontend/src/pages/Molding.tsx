@@ -1,3 +1,6 @@
+import { batchPouringStatus } from '@/lib/pouringData';
+import { readCloudPourings } from '@/lib/pouringService';
+import type { MeltPouring } from '@/lib/supabaseStore';
 import { useState, useEffect, useRef } from 'react';
 import { useSyncTrigger } from '@/hooks/useSyncedData';
 import AppLayout from '@/components/layout/AppLayout';
@@ -81,6 +84,10 @@ export default function Molding() {
   const { toast } = useToast();
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [pouringFilter, setPouringFilter] = useState('all');
+  const [pourings, setPourings] = useState<MeltPouring[] | null>(null);
+  const [pouringError, setPouringError] = useState(false);
   const [woSearch, setWoSearch] = useState('');
   const [selectedWo, setSelectedWo] = useState<WorkOrder | null>(null);
   const [selectedItemId, setSelectedItemId] = useState('');
@@ -113,6 +120,21 @@ export default function Molding() {
     return () => { cancelled = true; };
   }, [syncTrigger]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setPourings(null);
+    setPouringError(false);
+    readCloudPourings().then(rows => {
+      if (!cancelled) setPourings(rows);
+    }).catch(() => {
+      if (!cancelled) setPouringError(true);
+    });
+    return () => { cancelled = true; };
+  }, [syncTrigger]);
+
+  const pouringStatus = (batch: MoldingBatch) => pourings === null
+    ? 'unknown' : batchPouringStatus(pourings, batch.id, batch.quantity_planned);
+
   // Helper: get work order info for a batch (fallback when batch fields are empty)
   const getWoInfo = (batch: MoldingBatch) => {
     const wo = allWorkOrders.find(w => w.id === batch.work_order_id);
@@ -123,6 +145,17 @@ export default function Molding() {
       estimated_weight: batchItem(wo, batch)?.estimated_weight || 0,
     };
   };
+
+  const filteredBatches = batches.filter(batch => {
+    if (statusFilter !== 'all' && batch.status !== statusFilter) return false;
+    const pouring = pouringStatus(batch);
+    if (pouringFilter === 'poured' && pouring !== 'full' && pouring !== 'partial') return false;
+    if (pouringFilter === 'none' && pouring !== 'none') return false;
+    const term = searchTerm.trim().toLowerCase();
+    const info = getWoInfo(batch);
+    return !term || [batch.batch_no, batch.order_no, info.customer, info.product_name, info.material]
+      .some(value => (value || '').toLowerCase().includes(term));
+  });
 
   // Filter work orders by customer or product_name
   const filteredWo = woSearch.trim()
@@ -390,47 +423,46 @@ export default function Molding() {
           />
         </div>
 
+        <div className="space-y-2">
+          <div role="group" aria-label="造模狀態篩選" className="flex flex-wrap items-center gap-2">
+            <span className="text-sm text-zinc-400">造模狀態</span>
+            {[['all', '全部'], ['Pending', '待處理'], ['In Progress', '進行中'], ['Completed', '已完成']].map(([value, label]) => (
+              <Button key={value} size="sm" variant={statusFilter === value ? 'default' : 'outline'} aria-pressed={statusFilter === value} onClick={() => setStatusFilter(value)}>{label}</Button>
+            ))}
+          </div>
+          <div role="group" aria-label="澆注狀態篩選" className="flex flex-wrap items-center gap-2">
+            <span className="text-sm text-zinc-400">澆注狀態</span>
+            {[['all', '全部'], ['poured', '已澆注'], ['none', '未澆注']].map(([value, label]) => (
+              <Button key={value} size="sm" variant={pouringFilter === value ? 'default' : 'outline'} aria-pressed={pouringFilter === value} disabled={value !== 'all' && pourings === null} onClick={() => setPouringFilter(value)}>{label}</Button>
+            ))}
+          </div>
+          {pourings === null && <p role="status" className="text-sm text-zinc-400">{pouringError ? '澆注狀態讀取失敗，請使用頁面刷新重試；尚未確認的批次不會列為未澆注。' : '正在確認澆注狀態…'}</p>}
+        </div>
+
         {/* Batches List */}
         <div className="space-y-3">
-          {batches.filter(b => {
-            if (!searchTerm.trim()) return true;
-            const term = searchTerm.toLowerCase();
-            const info = getWoInfo(b);
-            return (
-              b.batch_no.toLowerCase().includes(term) ||
-              b.order_no.toLowerCase().includes(term) ||
-              info.customer.toLowerCase().includes(term) ||
-              info.product_name.toLowerCase().includes(term) ||
-              info.material.toLowerCase().includes(term)
-            );
-          }).length === 0 ? (
+          {filteredBatches.length === 0 ? (
             <Card className="bg-zinc-800 border-zinc-700">
-              <CardContent className="p-8 text-center text-zinc-400">尚無造模批次</CardContent>
+              <CardContent className="p-8 text-center text-zinc-400">{loading ? '載入中…' : '沒有符合條件的造模批次'}</CardContent>
             </Card>
           ) : (
-            batches.filter(b => {
-              if (!searchTerm.trim()) return true;
-              const term = searchTerm.toLowerCase();
-              const info = getWoInfo(b);
-              return (
-                b.batch_no.toLowerCase().includes(term) ||
-                b.order_no.toLowerCase().includes(term) ||
-                info.customer.toLowerCase().includes(term) ||
-                info.product_name.toLowerCase().includes(term) ||
-                info.material.toLowerCase().includes(term)
-              );
-            }).map(batch => (
+            filteredBatches.map(batch => (
               <Card key={batch.id} className="bg-zinc-800 border-zinc-700">
                 <CardContent className="p-4">
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                     <div className="flex-1">
-                      <div className="flex items-center gap-2 mb-1">
+                      <div className="flex flex-wrap items-center gap-2 mb-1">
                         <span className="font-mono text-sm font-semibold text-amber-400">{batch.batch_no}</span>
                         <span className={`text-xs px-2 py-0.5 rounded-full ${
                           batch.status === 'Pending' ? 'bg-zinc-600 text-zinc-300' :
                           batch.status === 'In Progress' ? 'bg-amber-500/20 text-amber-400' :
                           'bg-green-500/20 text-green-400'
                         }`}>{batch.status === 'Pending' ? '待處理' : batch.status === 'In Progress' ? '進行中' : '已完成'}</span>
+                        {pouringStatus(batch) === 'unknown' ? (
+                          <span className="text-xs px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-300">澆注待確認</span>
+                        ) : pouringStatus(batch) !== 'none' && (
+                          <span className="text-xs px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300">{pouringStatus(batch) === 'partial' ? '已澆注（部分）' : '已澆注'}</span>
+                        )}
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs text-zinc-400">
                         <span>工單: <span className="text-zinc-200">{batch.order_no}</span></span>
