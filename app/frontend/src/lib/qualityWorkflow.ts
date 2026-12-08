@@ -89,18 +89,24 @@ export function qualityStartCommand(source: QualityPendingSource): WorkflowComma
     expected_allocated_quantity: source.allocated_quantity, expected_quantity: source.quantity };
 }
 
-function workflowError(message: string): Error {
-  if (/請以已授權的正式帳號登入|42501/.test(message)) {
-    return new Error('雲端品質驗證未通過：目前登入未建立有效的雲端工作階段，或帳號未獲授品質權限。待檢清單不會載入，操作也不會保存。請先登出，再用員工編號與原密碼重新登入；若仍無法，請管理員核對該員工的品質權限。');
+function workflowError(code: string, message: string): Error {
+  if (/請以已授權的正式帳號登入/.test(message)) {
+    return new Error('雲端已連線，但目前是本機員工登入，尚未建立雲端工作階段。待檢清單不會載入，操作也不會保存。請先確認網路後登出，再用員工編號與原密碼登入；若仍出現此訊息，表示雲端帳號連結或密碼尚未完成，請管理員處理。');
   }
-  if (/PGRST202|does not exist|schema cache|permission denied|row-level security|未啟用/.test(message)) {
-    return new Error('品質雲端流程尚未完成安全授權，因此待檢項目不會顯示，輸入內容也不會保存。帳號管理的「品質檢驗」權限仍照常控制頁面入口。');
+  if (/Failed to fetch|fetch failed|NetworkError|ERR_INTERNET_DISCONNECTED|Load failed|net::ERR_/i.test(message)) {
+    return new Error('目前無法連線至品質雲端服務。待檢清單不會載入，操作也不會保存。請先確認網路連線，再按「重新讀取」；不要以本機顯示或離線資料判定已保存。');
+  }
+  if (code === '42501' || /permission denied|row-level security/i.test(message)) {
+    return new Error('雲端已收到要求，但資料庫拒絕品質流程存取。待檢清單不會載入，操作也不會保存；請管理員檢查品質流程授權與資料庫設定。');
+  }
+  if (/PGRST202|does not exist|schema cache|未啟用/.test(message)) {
+    return new Error('品質／委外雲端流程尚未啟用或版本未同步，因此待檢項目不會顯示，輸入內容也不會保存；請管理員檢查雲端流程部署。');
   }
   return new Error(message);
 }
 export async function readQualityWorkflow(): Promise<WorkflowSnapshot> {
   const { data, error } = await supabase.rpc('read_quality_workflow');
-  if (error) throw workflowError(`${error.code || ''} ${error.message}`);
+  if (error) throw workflowError(error.code || '', error.message || '');
   if (!data || !['sources', 'jobs', 'outsourcing', 'orders'].every(key => Array.isArray(data[key]))) {
     throw new Error('品質／委外清單回應不完整，請重新讀取。');
   }
@@ -111,7 +117,7 @@ export async function readQualityWorkflow(): Promise<WorkflowSnapshot> {
 }
 export async function runQualityCommand(command: WorkflowCommand, requestId: string): Promise<{ id: string }> {
   const { data, error } = await supabase.rpc('quality_workflow_command', { p_request_id: requestId, p_command: command });
-  if (error) throw workflowError(`${error.code || ''} ${error.message}`);
+  if (error) throw workflowError(error.code || '', error.message || '');
   if (!data?.id) throw new Error('操作未確認成功，請保留內容並重新讀取核對；重試將沿用同一請求識別碼。');
   return data;
 }

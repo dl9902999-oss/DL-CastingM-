@@ -12,9 +12,13 @@ const service=load('src/lib/qualityWorkflow.ts',{'./supabase':{supabase:{rpc:asy
 const empty={contract_version:3,sources:[],jobs:[],outsourcing:[],orders:[]};
 response={data:empty,error:null};assert.equal((await service.readQualityWorkflow()).jobs.length,0);
 response={data:null,error:{code:'42501',message:'permission denied'}};
-await assert.rejects(service.readQualityWorkflow,/雲端品質驗證未通過.*登出.*員工編號與原密碼重新登入.*品質權限/);
+await assert.rejects(service.readQualityWorkflow,/資料庫拒絕品質流程存取.*管理員檢查品質流程授權/);
+response={data:null,error:{code:'42501',message:'請以已授權的正式帳號登入'}};
+await assert.rejects(service.readQualityWorkflow,/目前是本機員工登入.*員工編號與原密碼登入/);
+response={data:null,error:{code:'',message:'TypeError: Failed to fetch'}};
+await assert.rejects(service.readQualityWorkflow,/無法連線至品質雲端服務.*確認網路連線/);
 response={data:null,error:{code:'PGRST202',message:'schema cache'}};
-await assert.rejects(service.readQualityWorkflow,/品質雲端流程尚未完成安全授權/);
+await assert.rejects(service.readQualityWorkflow,/品質／委外雲端流程尚未啟用或版本未同步/);
 response={data:{jobs:[]},error:null};await assert.rejects(service.readQualityWorkflow,/不完整/);
 response={data:{...empty,contract_version:1},error:null};await assert.rejects(service.readQualityWorkflow,/版本尚未更新/);
 response={data:{...empty,contract_version:undefined},error:null};await assert.rejects(service.readQualityWorkflow,/版本尚未更新/);
