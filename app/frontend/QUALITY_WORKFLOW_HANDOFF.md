@@ -6,7 +6,8 @@
 - 已部署 `employee-login` Edge Function，維持員工編號＋密碼登入。此函式以 service-role-only RPC 讀取既有映射，要求有效角色及 `/quality`，並交由 Supabase Auth 驗證密碼；不建立帳號、不改密碼、不回傳 Email。Function 設定的 legacy JWT 驗證已關閉，無效空請求在部署端回 `401` 通用錯誤。限流物件只存 HMAC 雜湊。
 - 已用唯讀交易模擬 A001 的 `authenticated` 呼叫 `read_quality_workflow()`，只回傳統計與指定單號布林值，並以 `ROLLBACK` 結束：待檢來源 2 筆，`MB-20261204-A01-00003` 在 `CASTING` 待檢來源內。未讀取其他訂單內容。
 - 尚未用真實登入工作階段驗收；沒有輸入或重設密碼。若員工原密碼與映射 Auth 帳號密碼不同，橋接會拒絕登入，不會自動變更密碼。
-- 本機驗證：品質流程、登入橋接、頁面權限 mock 回歸通過；TypeScript、相關 ESLint 與 Vite production build 通過。Vite 有既有約 3.72 MB 主 chunk 警告。未使用 Atoms 點數，未發布正式網站。GitHub 推送及本機同步待完成。
+- GitHub main 與本機均為提交 [`03365b97f90517582835b15f6a93eed4151c925f`](https://github.com/dl9902999-oss/DL-CastingM-/commit/03365b97f90517582835b15f6a93eed4151c925f)；此提交包含本次 18 個品質／登入銜接程式檔，沒有納入 `work/` 備份與紀錄。Atoms 專案預覽仍停在 v212，未拉取此提交，因此目前三方尚未一致。
+- 本機驗證：品質流程、登入橋接、頁面權限 mock 回歸通過；TypeScript、相關 ESLint 與 Vite production build 通過。Vite 有既有約 3.72 MB 主 chunk 警告。未使用 Atoms 點數，未發布正式網站。實際員工登入仍待使用者以員工編號與原密碼自行驗收。
 
 ## 原始核對（部署前；以下狀態以最新部署核對為準）
 
