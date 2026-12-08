@@ -23,6 +23,12 @@ function SourceInfo({ row }: { row: QualitySource }) {
   return <div className="min-w-0 flex-1"><p className="font-mono text-sm text-amber-300 break-all">{row.source_no}</p>
     <p className="mt-2 font-medium text-zinc-100">{row.product_name || '未填品名'} <span className="ml-2 text-sm text-zinc-400">{row.quantity} 件</span></p>
     <p className="mt-1 text-xs text-zinc-400">{row.order_no} · {row.customer || '未填客戶'} · {row.material || '未填材質'}</p>
+    {row.source_kind === 'CASTING' && <div className="mt-2 space-y-1 text-xs" aria-label="澆注爐次追蹤">
+      <p className="text-orange-200">澆注爐次</p>
+      {row.pouring_heats?.length ? row.pouring_heats.map(heat => <p key={heat.melt_id} className="break-words text-zinc-300">
+        {heat.melt_no || `熔解資料未對應（${heat.melt_id}）`} · 爐號 {heat.furnace_no || '未登錄'} · 累計爐次 {heat.heat_sequence ?? '未登錄'} · 澆注 {heat.quantity} 件
+      </p>) : <p className="text-amber-200">尚無可追蹤的澆注爐次來源</p>}
+    </div>}
   </div>;
 }
 

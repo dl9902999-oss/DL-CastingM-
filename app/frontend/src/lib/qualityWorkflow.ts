@@ -1,9 +1,10 @@
-import type { QualityInspection, WorkOrder, MoldingBatch } from './types';
+import type { QualityInspection, WorkOrder, MoldingBatch, MeltRecord } from './types';
 import type { MeltPouring } from './supabaseStore';
 import {
   dsCreateShipmentOrder,
   dsCreateWarehouseEntry,
   dsGetMeltPourings,
+  dsGetMeltRecords,
   dsGetMoldingBatches,
   dsGetQualityInspections,
   dsGetWorkOrders,
@@ -29,6 +30,14 @@ export interface QualitySource {
   product_name: string;
   material: string;
   quantity: number;
+  pouring_heats: PouringHeatTrace[];
+}
+export interface PouringHeatTrace {
+  melt_id: string;
+  melt_no: string;
+  furnace_no: string;
+  heat_sequence: number | null;
+  quantity: number;
 }
 export interface QualityJob extends QualitySource {
   id: string;
@@ -44,7 +53,7 @@ export interface QualityJob extends QualitySource {
   destination_id: string | null;
   created_at: string;
 }
-export interface OutsourceOrder extends Omit<QualitySource, 'source_kind' | 'source_id' | 'source_no'> {
+export interface OutsourceOrder extends Omit<QualitySource, 'source_kind' | 'source_id' | 'source_no' | 'pouring_heats'> {
   id: string;
   outsource_no: string;
   kind: OutsourceKind;
@@ -161,8 +170,9 @@ function orderQuantities(order: WorkOrder, itemId: string): number {
 }
 
 function castingSourceRows(
-  pourings: MeltPouring[], batches: MoldingBatch[], orders: WorkOrder[], inspections: QualityInspection[], state: LocalWorkflowState,
+  pourings: MeltPouring[], melts: MeltRecord[], batches: MoldingBatch[], orders: WorkOrder[], inspections: QualityInspection[], state: LocalWorkflowState,
 ): QualityPendingSource[] {
+  const meltsById = new Map(melts.map(melt => [melt.id, melt]));
   const poursByBatch = new Map<string, MeltPouring[]>();
   for (const pour of pourings) {
     if (!pour.batch_id || !validCount(pour.quantity) || pour.quantity <= 0) continue;
@@ -185,6 +195,20 @@ function castingSourceRows(
       ? '此批已有舊檢驗紀錄，但來源分配量不明；請先核對歷史，系統不會猜測或重複分配。'
       : '';
     const source = pours[0];
+    const heatQuantities = new Map<string, number>();
+    for (const pour of pours) {
+      if (pour.melt_id) heatQuantities.set(pour.melt_id, (heatQuantities.get(pour.melt_id) || 0) + pour.quantity);
+    }
+    const pouringHeats: PouringHeatTrace[] = [...heatQuantities].map(([meltId, quantity]) => {
+      const melt = meltsById.get(meltId);
+      return {
+        melt_id: meltId,
+        melt_no: melt?.melt_no || '',
+        furnace_no: melt?.furnace_no || '',
+        heat_sequence: Number.isSafeInteger(melt?.heat_sequence) ? melt.heat_sequence! : null,
+        quantity,
+      };
+    }).sort((a, b) => a.melt_no.localeCompare(b.melt_no, 'zh-Hant') || a.melt_id.localeCompare(b.melt_id));
     const resolvedOrder = workOrder || orders.find(row => row.order_no === batch?.order_no || row.order_no === source?.batch_no);
     return {
       source_kind: 'CASTING' as const,
@@ -197,6 +221,7 @@ function castingSourceRows(
       customer: batch?.customer || source?.customer || resolvedOrder?.customer || '',
       product_name: item?.product_name || batch?.product_name || source?.product_name || '',
       material: item?.material || batch?.material || source?.material || '',
+      pouring_heats: pouringHeats,
       total_quantity: total,
       allocated_quantity: blockedReason ? null : allocated,
       quantity: blockedReason ? remaining : remaining,
@@ -212,6 +237,7 @@ function outsourceSourceRows(state: LocalWorkflowState): QualityPendingSource[] 
     batch_id: row.batch_id, work_order_id: row.work_order_id, work_order_item_id: row.work_order_item_id,
     order_no: row.order_no, customer: row.customer, product_name: row.product_name,
     material: row.material, quantity: row.quantity, total_quantity: row.quantity,
+    pouring_heats: [],
     allocated_quantity: 0, blocked_reason: null,
   }));
 }
@@ -222,10 +248,10 @@ function makeOutsourceNo(): string {
 }
 
 async function loadOperationalData() {
-  const [pourings, batches, orders, inspections] = await Promise.all([
-    dsGetMeltPourings(), dsGetMoldingBatches(), dsGetWorkOrders(), dsGetQualityInspections(),
+  const [pourings, melts, batches, orders, inspections] = await Promise.all([
+    dsGetMeltPourings(), dsGetMeltRecords(), dsGetMoldingBatches(), dsGetWorkOrders(), dsGetQualityInspections(),
   ]);
-  return { pourings, batches, orders, inspections };
+  return { pourings, melts, batches, orders, inspections };
 }
 
 export function qualityJobsForList(jobs: QualityJob[], list: QualityJobList): QualityJob[] {
@@ -251,7 +277,7 @@ export function qualityStartCommand(source: QualityPendingSource): WorkflowComma
 
 export async function readQualityWorkflow(): Promise<WorkflowSnapshot> {
   const [data, state] = await Promise.all([loadOperationalData(), Promise.resolve(readState())]);
-  const castingSources = castingSourceRows(data.pourings, data.batches, data.orders, data.inspections, state);
+  const castingSources = castingSourceRows(data.pourings, data.melts, data.batches, data.orders, data.inspections, state);
   return {
     contract_version: 3,
     sources: [...castingSources, ...outsourceSourceRows(state)],

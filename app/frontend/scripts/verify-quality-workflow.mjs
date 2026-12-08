@@ -20,6 +20,11 @@ const batch = { id: 'batch-1', batch_no: 'MB-1', work_order_id: 'wo-1', work_ord
 const pourings = [
   { id: 'p-1', melt_id: 'm-1', batch_id: 'batch-1', batch_no: 'MB-1', customer: '客戶', product_name: '鑄件', material: 'FC250', quantity: 4 },
   { id: 'p-2', melt_id: 'm-2', batch_id: 'batch-1', batch_no: 'MB-1', customer: '客戶', product_name: '鑄件', material: 'FC250', quantity: 3 },
+  { id: 'p-3', melt_id: 'm-1', batch_id: 'batch-1', batch_no: 'MB-1', customer: '客戶', product_name: '鑄件', material: 'FC250', quantity: 2 },
+];
+const melts = [
+  { id: 'm-1', melt_no: 'ML-1', furnace_no: '1-1', heat_sequence: 12 },
+  { id: 'm-2', melt_no: 'ML-2', furnace_no: '2-1', heat_sequence: 8 },
 ];
 let inspections = [];
 let uuid = 0;
@@ -27,6 +32,7 @@ const windowEvents = [];
 const deps = {
   './dataService': {
     dsGetMeltPourings: async () => pourings,
+    dsGetMeltRecords: async () => melts,
     dsGetMoldingBatches: async () => [batch],
     dsGetQualityInspections: async () => inspections,
     dsGetWorkOrders: async () => [order],
@@ -58,17 +64,24 @@ const service = context.exports;
 let snapshot = await service.readQualityWorkflow();
 assert.equal(snapshot.sources.length, 1);
 assert.equal(snapshot.sources[0].source_no, 'MB-1');
-assert.equal(snapshot.sources[0].total_quantity, 7, '同批多次澆注需加總');
-assert.equal(snapshot.sources[0].quantity, 7);
+assert.equal(snapshot.sources[0].total_quantity, 9, '同批多次澆注需加總');
+assert.equal(snapshot.sources[0].quantity, 9);
+assert.equal(JSON.stringify(snapshot.sources[0].pouring_heats.map(row => [row.melt_no, row.furnace_no, row.heat_sequence, row.quantity])), JSON.stringify([
+  ['ML-1', '1-1', 12, 6], ['ML-2', '2-1', 8, 3],
+]), '待檢來源要依實際熔解爐次彙整，保留各爐澆注數量');
 assert.equal(service.pendingQualitySources(snapshot).length, 1);
 
-await assert.rejects(service.runQualityCommand({ action: 'start', source_kind: 'CASTING', source_id: 'batch-1', expected_allocated_quantity: 0, expected_quantity: 6 }, 'stale'), /來源數量已更新/);
-const started = await service.runQualityCommand({ action: 'start', source_kind: 'CASTING', source_id: 'batch-1', expected_allocated_quantity: 0, expected_quantity: 7 }, 'start-1');
+await assert.rejects(service.runQualityCommand({ action: 'start', source_kind: 'CASTING', source_id: 'batch-1', expected_allocated_quantity: 0, expected_quantity: 8 }, 'stale'), /來源數量已更新/);
+const started = await service.runQualityCommand({ action: 'start', source_kind: 'CASTING', source_id: 'batch-1', expected_allocated_quantity: 0, expected_quantity: 9 }, 'start-1');
 assert.ok(started.id);
-assert.deepEqual(await service.runQualityCommand({ action: 'start', source_kind: 'CASTING', source_id: 'batch-1', expected_allocated_quantity: 0, expected_quantity: 7 }, 'start-1'), started,
+assert.deepEqual(await service.runQualityCommand({ action: 'start', source_kind: 'CASTING', source_id: 'batch-1', expected_allocated_quantity: 0, expected_quantity: 9 }, 'start-1'), started,
   '重送同一識別碼不得重複建立工作');
 snapshot = await service.readQualityWorkflow();
 assert.equal(snapshot.jobs.length, 1);
+assert.equal(JSON.stringify(snapshot.jobs[0].pouring_heats), JSON.stringify(snapshot.sources[0]?.pouring_heats || [
+  { melt_id: 'm-1', melt_no: 'ML-1', furnace_no: '1-1', heat_sequence: 12, quantity: 6 },
+  { melt_id: 'm-2', melt_no: 'ML-2', furnace_no: '2-1', heat_sequence: 8, quantity: 3 },
+]), '開始檢驗後仍須保存澆注爐次');
 assert.equal(service.pendingQualitySources(snapshot).length, 0, '已分配來源不可再次待檢');
 
 await service.runQualityCommand({ action: 'save_draft', job_id: started.id, draft: { inspector: '', pass_quantity: 0,
@@ -77,12 +90,12 @@ snapshot = await service.readQualityWorkflow();
 assert.equal(snapshot.jobs[0].draft.attachments.length, 1, '草稿須保留照片');
 assert.equal(snapshot.jobs[0].stage, 'IN_PROGRESS', '草稿不得完成檢驗');
 const inspection = { type: 'CASTING', batch_id: 'batch-1', batch_no: 'MB-1', inspector: '檢驗員', heat_no: 'H1', result: 'PASS',
-  inspected_quantity: 7, pass_quantity: 7, defect_count: 0, yield_rate: 100, item_results: [{ item: '尺寸', result: 'OK' }], attachments: [], remarks: '' };
-await assert.rejects(service.runQualityCommand({ action: 'complete', job_id: started.id, inspection: { ...inspection, inspected_quantity: 8 } }, 'invalid-complete'), /檢驗數量或合格數量無效/);
+  inspected_quantity: 9, pass_quantity: 9, defect_count: 0, yield_rate: 100, item_results: [{ item: '尺寸', result: 'OK' }], attachments: [], remarks: '' };
+await assert.rejects(service.runQualityCommand({ action: 'complete', job_id: started.id, inspection: { ...inspection, inspected_quantity: 10 } }, 'invalid-complete'), /檢驗數量或合格數量無效/);
 await service.runQualityCommand({ action: 'complete', job_id: started.id, inspection }, 'complete-1');
 snapshot = await service.readQualityWorkflow();
 assert.equal(snapshot.jobs[0].stage, 'COMPLETED');
-assert.equal(snapshot.jobs[0].inspection.inspected_quantity, 7);
+assert.equal(snapshot.jobs[0].inspection.inspected_quantity, 9);
 await service.runQualityCommand({ action: 'approve', job_id: started.id }, 'approve-1');
 snapshot = await service.readQualityWorkflow();
 assert.equal(snapshot.jobs[0].stage, 'APPROVED');
@@ -127,5 +140,6 @@ assert.equal(service.requiresManualDispositionCheck('uncertain-shipment'), true,
 await assert.rejects(service.runQualityCommand({ action: 'release', job_id: pendingDispositionJob.id, destination: 'SHIPMENT', ship_date: '2026-12-08' }, 'uncertain-shipment'), /已停止自動重送/);
 assert.equal(records.shipments.length, 2, '不明去向結果不得再次建立出貨單');
 assert.match(readFileSync('src/components/QualityWorkflowBoard.tsx', 'utf8'), /不會同步到雲端或其他裝置/);
+assert.match(readFileSync('src/components/QualityWorkflowBoard.tsx', 'utf8'), /澆注爐次追蹤/);
 assert.doesNotMatch(source, /supabase\.rpc|read_quality_workflow|quality_workflow_command/);
 console.log('通過：澆注數量彙總、過期畫面防重分配、草稿及照片保留、檢驗完成與獨立核可、單次去向、既有出貨單整合、委外數量上限、回廠待檢、本機員工隔離、舊檢驗不明來源阻擋及同識別碼重試。');
