@@ -9,10 +9,11 @@ import { pendingQualitySources, qualityStartCommand, qualityJobsForList, type Qu
 export function WorkflowStatus({ workflow }: { workflow: QualityWorkflowController }) {
   return <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-700 bg-zinc-800 p-3">
     <div className="space-y-2"><p role={workflow.error ? 'alert' : 'status'} className={workflow.error ? 'text-sm text-amber-300' : 'text-sm text-zinc-400'}>
-      {workflow.error || (workflow.loading ? '正在讀取最新流程…' : '操作保存成功後才更新清單；核可不會自動建立去向單據。')}
+      {workflow.error || (workflow.loading ? '正在讀取最新流程…' : '品質與委外流程保存在此瀏覽器，不會同步到雲端或其他裝置；核可不會自動建立去向單據。')}
     </p>{workflow.pendingNotice && <p role="alert" className="text-sm text-amber-300">{workflow.pendingNotice}</p>}</div>
     <div className="flex flex-wrap gap-2">
-      {workflow.pendingRequest && <Button disabled={workflow.busy || workflow.loading || !!workflow.error} onClick={() => void workflow.retryPending()} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">核對待確認請求（原內容重試）</Button>}
+      {workflow.pendingRequest && !workflow.manualDispositionCheck && <Button disabled={workflow.busy || workflow.loading || !!workflow.error} onClick={() => void workflow.retryPending()} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">核對待確認操作</Button>}
+      {workflow.manualDispositionCheck && <span className="text-xs text-amber-200">去向單須先人工核對；系統已停用重送</span>}
       <Button disabled={workflow.busy || workflow.loading} onClick={() => void workflow.reload()} className="bg-zinc-700 text-white hover:bg-zinc-600"><RefreshCw className="mr-2 h-4 w-4" />重新讀取</Button>
     </div>
   </div>;

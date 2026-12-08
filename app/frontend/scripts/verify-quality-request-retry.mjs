@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 
 const before = process.argv.includes('--before');
-const evidence = '/workspace/backups/night-20261203/';
 const code = ts.transpileModule(readFileSync('src/hooks/useQualityWorkflow.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText;
@@ -44,7 +43,7 @@ function harness() {
         },
       },
     };
-    const context = vm.createContext({ exports: {}, Error, console, localStorage, crypto: { randomUUID: () => `request-${++uuid}` }, require: name => { assert.ok(name in deps, name); return deps[name]; } });
+    const context = vm.createContext({ exports: {}, Error, console, localStorage, window: { addEventListener() {}, removeEventListener() {} }, crypto: { randomUUID: () => `request-${++uuid}` }, require: name => { assert.ok(name in deps, name); return deps[name]; } });
     vm.runInContext(code, context);
     const render = () => { cursor = 0; effects = []; return context.exports.useQualityWorkflow(); };
     return { render, async init() { render(); cleanup = effects[0](); await new Promise(resolve => setImmediate(resolve)); return render(); }, unmount() { cleanup?.(); } };
@@ -107,5 +106,4 @@ if (!before) {
   output.push('異命令、跨帳號、原內容恢復重試、成功後刷新失敗、儲存失敗／損壞、已確認清理失敗、連點保護皆通過。');
 }
 output.push(`斷言 ${assertions} 項通過；純隔離mock，未載入真Supabase、未使用fetch、未操作正式資料。`);
-writeFileSync(`${evidence}${before ? 'reproduction' : 'regression'}.txt`, output.join('\n') + '\n');
 console.log(output.join('\n'));

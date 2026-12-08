@@ -432,7 +432,7 @@ export default function Quality() {
     try {
       const rows = await getQualityInspections();
       setInspections(rows);
-      const inspection = rows.find(row => row.id === job.inspection_id);
+      const inspection = job.inspection || rows.find(row => row.id === job.inspection_id);
       if (!inspection) throw new Error('找不到檢驗明細，請重新讀取確認。');
       setSelectedInspection(inspection);
       setShowDetailDialog(true);

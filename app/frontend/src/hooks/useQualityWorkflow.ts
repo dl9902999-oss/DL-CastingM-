@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from '@/hooks/use-toast';
-import { readQualityWorkflow, runQualityCommand, type WorkflowCommand, type WorkflowSnapshot } from '@/lib/qualityWorkflow';
+import { readQualityWorkflow, requiresManualDispositionCheck, runQualityCommand, type WorkflowCommand, type WorkflowSnapshot } from '@/lib/qualityWorkflow';
 
 interface PendingRequest {
   id: string;
@@ -44,6 +44,7 @@ export function useQualityWorkflow(trigger?: unknown) {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [pendingRequest, setPendingRequest] = useState(false);
+  const [manualDispositionCheck, setManualDispositionCheck] = useState(false);
   const [pendingNotice, setPendingNotice] = useState('');
   const lock = useRef(false);
   const generation = useRef(0);
@@ -54,12 +55,17 @@ export function useQualityWorkflow(trigger?: unknown) {
   const syncPending = useCallback(() => {
     try {
       const pending = storageKey ? readPending(storageKey) : null;
+      const needsManualCheck = pending ? requiresManualDispositionCheck(pending.id) : false;
       setPendingRequest(!!pending);
+      setManualDispositionCheck(needsManualCheck);
       setPendingNotice(pending ? pending.confirmed
         ? '上一筆已確認完成，但本機重試紀錄尚未清理；請按下「核對待確認請求」，勿重新建單。'
-        : '上一筆操作結果尚未確認。重新讀取清單不代表成功；請以保存的原請求重試，勿更換內容。' : '');
+        : needsManualCheck
+          ? '去向單結果尚未確認。為避免重複入庫或出貨，已停用重送；請先核對現有入庫／出貨清單，勿再次操作。'
+          : '上一筆操作結果尚未確認。重新讀取清單不代表成功；請以保存的原請求核對，勿更換內容。' : '');
     } catch {
       setPendingRequest(true);
+      setManualDispositionCheck(true);
       setPendingNotice('無法讀取待確認請求紀錄，已阻止新請求；請保留瀏覽器資料並由管理員核對。');
     }
   }, [storageKey]);
@@ -86,7 +92,15 @@ export function useQualityWorkflow(trigger?: unknown) {
   useEffect(() => {
     mounted.current = true;
     void reload();
-    return () => { mounted.current = false; generation.current++; };
+    const handleLocalChange = () => { void reload(); };
+    window.addEventListener('storage', handleLocalChange);
+    window.addEventListener('foundry-quality-workflow-changed', handleLocalChange);
+    return () => {
+      mounted.current = false;
+      generation.current++;
+      window.removeEventListener('storage', handleLocalChange);
+      window.removeEventListener('foundry-quality-workflow-changed', handleLocalChange);
+    };
   }, [reload, trigger]);
 
   const execute = async (command: WorkflowCommand, message: string, onConfirmed?: () => void) => {
@@ -108,7 +122,7 @@ export function useQualityWorkflow(trigger?: unknown) {
       if (readPending(storageKey)?.id !== request.id) throw new Error('無法保存重試識別碼，未送出操作。');
       syncPending();
       await runQualityCommand(JSON.parse(request.key) as WorkflowCommand, request.id);
-      // 必須收到這一筆RPC的明確結果才清理；先留下確認標記，避免清理失敗後再建單。
+      // 只在本機明確確認操作結果後清理識別碼，避免清理失敗時再次建立單據。
       let cleanupFailed = false;
       try {
         if (readPending(storageKey)?.id !== request.id) throw new Error('待確認紀錄已變更');
@@ -158,6 +172,6 @@ export function useQualityWorkflow(trigger?: unknown) {
     if (lock.current) return;
     await reload();
   };
-  return { snapshot, error, busy, loading, pendingRequest, pendingNotice, retryPending, reload: reconcile, execute };
+  return { snapshot, error, busy, loading, pendingRequest, manualDispositionCheck, pendingNotice, retryPending, reload: reconcile, execute };
 }
 export type QualityWorkflowController = ReturnType<typeof useQualityWorkflow>;
