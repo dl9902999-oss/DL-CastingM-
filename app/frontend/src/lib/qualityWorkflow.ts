@@ -91,7 +91,7 @@ export function qualityStartCommand(source: QualityPendingSource): WorkflowComma
 
 function workflowError(message: string): Error {
   if (/請以已授權的正式帳號登入|42501/.test(message)) {
-    return new Error('雲端品質驗證尚未完成：員工編號登入尚未建立可用的雲端工作階段，或品質流程尚未啟用。待檢清單未載入，資料也未保存；請由管理員完成安全登入連結與流程啟用後重新登入。');
+    return new Error('雲端品質驗證未通過：目前登入未建立有效的雲端工作階段，或帳號未獲授品質權限。待檢清單不會載入，操作也不會保存。請先登出，再用員工編號與原密碼重新登入；若仍無法，請管理員核對該員工的品質權限。');
   }
   if (/PGRST202|does not exist|schema cache|permission denied|row-level security|未啟用/.test(message)) {
     return new Error('品質雲端流程尚未完成安全授權，因此待檢項目不會顯示，輸入內容也不會保存。帳號管理的「品質檢驗」權限仍照常控制頁面入口。');

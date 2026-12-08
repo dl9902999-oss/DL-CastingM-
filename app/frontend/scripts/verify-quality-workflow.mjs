@@ -12,7 +12,7 @@ const service=load('src/lib/qualityWorkflow.ts',{'./supabase':{supabase:{rpc:asy
 const empty={contract_version:3,sources:[],jobs:[],outsourcing:[],orders:[]};
 response={data:empty,error:null};assert.equal((await service.readQualityWorkflow()).jobs.length,0);
 response={data:null,error:{code:'42501',message:'permission denied'}};
-await assert.rejects(service.readQualityWorkflow,/雲端品質驗證尚未完成.*待檢清單未載入.*資料也未保存/);
+await assert.rejects(service.readQualityWorkflow,/雲端品質驗證未通過.*登出.*員工編號與原密碼重新登入.*品質權限/);
 response={data:null,error:{code:'PGRST202',message:'schema cache'}};
 await assert.rejects(service.readQualityWorkflow,/品質雲端流程尚未完成安全授權/);
 response={data:{jobs:[]},error:null};await assert.rejects(service.readQualityWorkflow,/不完整/);
