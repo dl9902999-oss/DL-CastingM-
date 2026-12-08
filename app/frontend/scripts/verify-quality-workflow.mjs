@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 const compile = file => ts.transpileModule(readFileSync(file,'utf8'), { compilerOptions: { module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020 } }).outputText;
+const authContext = readFileSync('src/contexts/AuthContext.tsx','utf8');
+assert.match(authContext,/本機登入成功，但雲端身分驗證未成功.*品質清單不會載入、操作也不會保存/);
 const load = (file,deps,globals={}) => {
  const context=vm.createContext({exports:{},Error,console,...globals,require:name=>{assert.ok(Object.hasOwn(deps,name),`禁止依賴 ${name}`);return deps[name];}});
  vm.runInContext(compile(file),context);return context.exports;
@@ -16,7 +18,7 @@ await assert.rejects(service.readQualityWorkflow,/資料庫拒絕品質流程存
 response={data:null,error:{code:'42501',message:'請以已授權的正式帳號登入'}};
 await assert.rejects(service.readQualityWorkflow,/雲端工作階段已建立.*員工帳號尚未獲品質流程權限/);
 response={data:null,error:{code:'42501',message:'permission denied for function read_quality_workflow'}};
-await assert.rejects(service.readQualityWorkflow,/尚未建立有效的 Supabase 雲端工作階段.*員工編號與原密碼重新登入/);
+await assert.rejects(service.readQualityWorkflow,/只有員工編號的本機登入.*原員工密碼與雲端帳號密碼不同/);
 response={data:null,error:{code:'',message:'TypeError: Failed to fetch'}};
 await assert.rejects(service.readQualityWorkflow,/無法連線至品質雲端服務.*確認網路連線/);
 response={data:null,error:{code:'PGRST202',message:'schema cache'}};

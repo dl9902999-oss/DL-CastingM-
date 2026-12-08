@@ -73,7 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // Preserve the original login path. Cloud-only operations remain
           // fail-closed until a trusted employee/auth membership is configured.
           await verifiedAuth.clearCloudSession().catch(() => undefined);
-          cloudWarning = '員工登入成功；此帳號尚未連結雲端品質權限，品質雲端功能暫不可用。';
+          cloudWarning = '員工編號與密碼的本機登入成功，但雲端身分驗證未成功，因此品質清單不會載入、操作也不會保存。請管理員核對員工雲端帳號連結；密碼必須能驗證該雲端帳號。';
         }
         // Save to localStorage for session persistence
         localStorage.setItem('foundry_current_user', JSON.stringify(activeUser));
