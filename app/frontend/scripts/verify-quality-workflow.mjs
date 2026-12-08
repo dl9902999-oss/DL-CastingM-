@@ -14,7 +14,9 @@ response={data:empty,error:null};assert.equal((await service.readQualityWorkflow
 response={data:null,error:{code:'42501',message:'permission denied'}};
 await assert.rejects(service.readQualityWorkflow,/資料庫拒絕品質流程存取.*管理員檢查品質流程授權/);
 response={data:null,error:{code:'42501',message:'請以已授權的正式帳號登入'}};
-await assert.rejects(service.readQualityWorkflow,/目前是本機員工登入.*員工編號與原密碼登入/);
+await assert.rejects(service.readQualityWorkflow,/雲端工作階段已建立.*員工帳號尚未獲品質流程權限/);
+response={data:null,error:{code:'42501',message:'permission denied for function read_quality_workflow'}};
+await assert.rejects(service.readQualityWorkflow,/尚未建立有效的 Supabase 雲端工作階段.*員工編號與原密碼重新登入/);
 response={data:null,error:{code:'',message:'TypeError: Failed to fetch'}};
 await assert.rejects(service.readQualityWorkflow,/無法連線至品質雲端服務.*確認網路連線/);
 response={data:null,error:{code:'PGRST202',message:'schema cache'}};

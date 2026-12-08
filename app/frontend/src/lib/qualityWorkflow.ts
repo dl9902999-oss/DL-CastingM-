@@ -91,10 +91,13 @@ export function qualityStartCommand(source: QualityPendingSource): WorkflowComma
 
 function workflowError(code: string, message: string): Error {
   if (/請以已授權的正式帳號登入/.test(message)) {
-    return new Error('雲端已連線，但目前是本機員工登入，尚未建立雲端工作階段。待檢清單不會載入，操作也不會保存。請先確認網路後登出，再用員工編號與原密碼登入；若仍出現此訊息，表示雲端帳號連結或密碼尚未完成，請管理員處理。');
+    return new Error('雲端工作階段已建立，但此員工帳號尚未獲品質流程權限。待檢清單不會載入，操作也不會保存；請管理員在品質雲端授權中核對此員工的角色與「品質檢驗」權限。');
   }
   if (/Failed to fetch|fetch failed|NetworkError|ERR_INTERNET_DISCONNECTED|Load failed|net::ERR_/i.test(message)) {
     return new Error('目前無法連線至品質雲端服務。待檢清單不會載入，操作也不會保存。請先確認網路連線，再按「重新讀取」；不要以本機顯示或離線資料判定已保存。');
+  }
+  if (code === '42501' && /permission denied for function\s+(?:public\.)?(?:read_quality_workflow|quality_workflow_command)/i.test(message)) {
+    return new Error('目前登入尚未建立有效的 Supabase 雲端工作階段，因此資料庫拒絕品質流程要求。待檢清單不會載入，操作也不會保存。請登出後用員工編號與原密碼重新登入；若仍出現，請管理員確認雲端帳號連結與 RPC 登入授權。');
   }
   if (code === '42501' || /permission denied|row-level security/i.test(message)) {
     return new Error('雲端已收到要求，但資料庫拒絕品質流程存取。待檢清單不會載入，操作也不會保存；請管理員檢查品質流程授權與資料庫設定。');
