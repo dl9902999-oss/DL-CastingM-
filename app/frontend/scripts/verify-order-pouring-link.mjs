@@ -9,7 +9,7 @@ const source=ts.createSourceFile('WorkOrders.tsx',readFileSync('src/pages/WorkOr
 let fn;
 const visit=node=>{if(ts.isVariableDeclaration(node)&&node.name.getText(source)==='getDisplayStatus')fn=node.initializer.getText(source);ts.forEachChild(node,visit);};visit(source);assert.ok(fn);
 function status(order,batches,pourings){
- const ctx=vm.createContext({...itemsContext.exports,batches,pourings,getStartedQty:id=>batches.filter(b=>b.work_order_id===id).reduce((n,b)=>n+b.quantity_planned,0)});
+ const ctx=vm.createContext({...itemsContext.exports,batches,pourings,workflowProgress:null,getStartedQty:id=>batches.filter(b=>b.work_order_id===id).reduce((n,b)=>n+b.quantity_planned,0)});
  vm.runInContext(transpile(`const getStatus=${fn};`),ctx);
  return vm.runInContext('getStatus',ctx)(order).label;
 }
@@ -19,7 +19,7 @@ const row=quantity=>({batch_id:'b',quantity,pouring_weights:Array(quantity).fill
 assert.equal(status(order,[batch],[row(10)]),'已澆注完成');
 assert.equal(status(order,[batch],[row(5)]),'部分澆注');
 assert.equal(status(order,[batch],[row(5),row(5)]),'已澆注完成');
-assert.equal(status(order,[batch],[]),'已完成');
+assert.equal(status(order,[batch],[]),'已排程');
 assert.equal(status(order,[batch],null),'澆注狀態待確認');
 assert.equal(status({...order,status:'Cancelled'},[batch],[row(10)]),'已取消');
 assert.equal(status({...order,quantity:20},[batch],[row(10)]),'部分澆注');
@@ -30,5 +30,5 @@ assert.equal(status(multi,batches,[{batch_id:'b1',quantity:5},{batch_id:'b2',qua
 assert.equal(status(multi,[{...batch,quantity_planned:10}],[row(10)]),'部分澆注');
 assert.ok(source.text.includes('value="已澆注完成"'));
 const melt=readFileSync('src/pages/MeltingManagement.tsx','utf8');assert.ok(melt.includes("b.status === 'Completed'"));assert.ok(melt.includes('await saveMeltBundle('));
-const sql=readFileSync('supabase_quality_workflow.sql','utf8');assert.ok(sql.includes('sum(p.quantity) AS total_quantity'));assert.ok(sql.includes('total_quantity-known_allocated'));
+const sql=readFileSync('supabase_mes_workflow_v4.sql','utf8');assert.ok(sql.includes('sum(p.quantity) AS total_quantity'));assert.ok(sql.includes('b.total_quantity-b.known_allocated') && sql.includes('heat_balances'));
 console.log('通過：已保存數量即澆注完成、零重量、5+5、部分工單、取消／讀取未知、多品項不互相補量、篩選文字，以及待檢SQL來源契約。僅隔離mock與靜態契約，未操作正式DB。');

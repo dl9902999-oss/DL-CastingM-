@@ -1,3 +1,4 @@
+import { readOutsourceAllocations } from '@/lib/qualityWorkflow';
 import { batchPouringStatus } from '@/lib/pouringData';
 import { readCloudPourings } from '@/lib/pouringService';
 import type { MeltPouring } from '@/lib/supabaseStore';
@@ -74,6 +75,15 @@ function getMoldingCompletion(order: WorkOrder, batches: MoldingBatch[]) {
 }
 
 export default function Molding() {
+  const [outsource,setOutsource]=useState<Awaited<ReturnType<typeof readOutsourceAllocations>>|null>(null);
+  const allocationSync=useSyncTrigger();
+  useEffect(()=>{
+    let active=true;
+    setOutsource(null);
+    void readOutsourceAllocations().then(rows=>{if(active)setOutsource(rows);}).catch(()=>{if(active)setOutsource(null);});
+    return ()=>{active=false;};
+  },[allocationSync]);
+  const outsourced=(orderId:string,itemId:string)=>outsource?.find(r=>r.work_order_id===orderId&&r.work_order_item_id===itemId)?.quantity??0;
   const [batches, setBatches] = useState<MoldingBatch[]>([]);
   const [workOrders, setWorkOrders] = useState<WorkOrder[]>([]);
   const [allWorkOrders, setAllWorkOrders] = useState<WorkOrder[]>([]);
@@ -169,7 +179,7 @@ export default function Molding() {
   const selectedItem = resolveOrderItem(currentWo || undefined, selectedItemId);
   const itemBatches = currentWo && selectedItem ? batches.filter(batch => batch.work_order_id === currentWo.id && itemMatches(currentWo, selectedItem, batch.work_order_item_id)) : [];
   const selectedCompletion = currentWo && selectedItem ? getMoldingCompletion({ ...currentWo, quantity: selectedItem.quantity }, itemBatches) : null;
-  const availableQuantity = selectedItem ? Math.max(0, selectedItem.quantity - itemBatches.reduce((sum,batch) => sum + batch.quantity_planned, 0)) : 0;
+  const availableQuantity = selectedItem ? Math.max(0, selectedItem.quantity - outsourced(currentWo!.id,selectedItem.id) - itemBatches.reduce((sum,batch) => sum + batch.quantity_planned, 0)) : 0;
 
   const handleSelectWo = (wo: WorkOrder) => {
     setSelectedWo(wo);
@@ -179,6 +189,7 @@ export default function Molding() {
   };
 
   const handleCreate = async () => {
+    if(!outsource){toast({title:"尚未核對委外量，請登入雲端並重新整理",variant:"destructive"});return;}
     if (!currentWo || !selectedItem || !Number.isInteger(form.quantity_planned) || form.quantity_planned <= 0) {
       toast({ title: '請選擇工單及品項，並填寫正整數數量', variant: 'destructive' });
       return;
@@ -224,10 +235,11 @@ export default function Molding() {
 
   const handleEditSave = async () => {
     if (!editBatch) return;
+    if(!outsource){toast({title:"尚未核對委外量，無法確認可安排數量",variant:"destructive"});return;}
     const order = allWorkOrders.find(row => row.id === editBatch.work_order_id);
     const item = batchItem(order, editBatch);
     const otherPlanned = batches.filter(row => row.id !== editBatch.id && row.work_order_id === order?.id && item && order && itemMatches(order, item, row.work_order_item_id)).reduce((sum,row) => sum+row.quantity_planned,0);
-    if (!item || !Number.isInteger(editBatch.quantity_planned) || editBatch.quantity_planned <= 0 || otherPlanned + editBatch.quantity_planned > item.quantity || !Number.isInteger(editBatch.quantity_completed) || editBatch.quantity_completed < 0 || editBatch.quantity_completed > editBatch.quantity_planned) {
+    if (!item || !Number.isInteger(editBatch.quantity_planned) || editBatch.quantity_planned <= 0 || otherPlanned + outsourced(editBatch.work_order_id,item.id) + editBatch.quantity_planned > item.quantity || !Number.isInteger(editBatch.quantity_completed) || editBatch.quantity_completed < 0 || editBatch.quantity_completed > editBatch.quantity_planned) {
       toast({ title: '請確認品項餘量與完成數量，完成數量不可超過本批計劃數量', variant: 'destructive' });
       return;
     }
@@ -372,7 +384,7 @@ export default function Molding() {
                     </div>
                     <div aria-live="polite">
                       <Label className="text-amber-300 text-xs">未完成數量</Label>
-                      <p className="text-lg font-semibold text-amber-400">{selectedCompletion?.remaining.toLocaleString('zh-TW')} 件</p>
+                      <p className="text-lg font-semibold text-amber-400">{outsource ? `${availableQuantity.toLocaleString('zh-TW')} 件` : '委外餘量待確認'}</p>
                     </div>
                     <p className="col-span-2 text-xs text-zinc-400 leading-5">未完成數量＝品項數量－該品項各批次已完成數量。可新增開工餘量：{availableQuantity} 件（扣除已排定批次）。</p>
                   </div>
@@ -406,7 +418,7 @@ export default function Molding() {
                   images={form.closing_photos}
                   onChange={(imgs) => setForm({ ...form, closing_photos: imgs })}
                 />
-                <Button onClick={handleCreate} className="w-full bg-amber-500 hover:bg-amber-600 text-zinc-900">建立</Button>
+                <Button disabled={!outsource} onClick={handleCreate} className="w-full bg-amber-500 hover:bg-amber-600 text-zinc-900">建立</Button>
               </div>
             </DialogContent>
           </Dialog>
@@ -592,7 +604,7 @@ export default function Molding() {
                   images={editBatch.closing_photos || []}
                   onChange={(imgs) => setEditBatch({ ...editBatch, closing_photos: imgs })}
                 />
-                <Button onClick={handleEditSave} className="w-full bg-amber-500 hover:bg-amber-600 text-zinc-900">更新</Button>
+                <Button disabled={!outsource} onClick={handleEditSave} className="w-full bg-amber-500 hover:bg-amber-600 text-zinc-900">更新</Button>
               </div>
             )}
           </DialogContent>

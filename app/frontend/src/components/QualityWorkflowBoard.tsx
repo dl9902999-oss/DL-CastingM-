@@ -9,7 +9,7 @@ import { pendingQualitySources, qualityStartCommand, qualityJobsForList, type Qu
 export function WorkflowStatus({ workflow }: { workflow: QualityWorkflowController }) {
   return <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-700 bg-zinc-800 p-3">
     <div className="space-y-2"><p role={workflow.error ? 'alert' : 'status'} className={workflow.error ? 'text-sm text-amber-300' : 'text-sm text-zinc-400'}>
-      {workflow.error || (workflow.loading ? '正在讀取最新流程…' : '品質與委外流程保存在此瀏覽器，不會同步到雲端或其他裝置；核可不會自動建立去向單據。')}
+      {workflow.error || (workflow.loading ? '正在讀取最新流程…' : '品質與委外採雲端共用；核可後仍需選擇去向，不會自動建立單據。')}
     </p>{workflow.pendingNotice && <p role="alert" className="text-sm text-amber-300">{workflow.pendingNotice}</p>}</div>
     <div className="flex flex-wrap gap-2">
       {workflow.pendingRequest && !workflow.manualDispositionCheck && <Button disabled={workflow.busy || workflow.loading || !!workflow.error} onClick={() => void workflow.retryPending()} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">核對待確認操作</Button>}
@@ -93,7 +93,7 @@ export default function QualityWorkflowBoard({ workflow, onInspect, onCompleted 
       </> : <>
         <span className={job.result === 'FAIL' ? 'text-red-300' : 'text-green-300'}>{job.result === 'PASS' ? '合格' : job.result === 'CONDITIONAL' ? '條件放行' : '不合格'} · {job.pass_quantity} 件</span>
         <Button disabled={blocked} onClick={() => onCompleted(job)} className="bg-zinc-700 text-white hover:bg-zinc-600">檢驗詳情</Button>
-        {job.stage === 'COMPLETED' && <Button disabled={blocked || !['PASS', 'CONDITIONAL'].includes(job.result || '') || job.pass_quantity <= 0} onClick={() => setApproval(job)} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">核可</Button>}
+        {job.stage === 'COMPLETED' && snapshot?.can_approve && job.submitted_by && job.submitted_by !== snapshot.actor_id && <Button disabled={blocked || !['PASS', 'CONDITIONAL'].includes(job.result || '') || job.pass_quantity <= 0} onClick={() => setApproval(job)} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">核可</Button>}
         {job.stage === 'APPROVED' && <><span className="text-sm text-amber-200">已核可・待選去向</span><Button disabled={blocked} onClick={() => openRouting(job)} className="bg-amber-500 text-zinc-950 hover:bg-amber-400">選擇去向</Button></>}
         {job.stage === 'RELEASED' && <span className="text-sm text-amber-200">已轉{job.destination === 'WAREHOUSE' ? '入庫' : job.destination === 'SHIPMENT' ? '出貨' : '委外'}</span>}
       </>}

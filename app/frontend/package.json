@@ -5,6 +5,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint --quiet ./src",
+    "test:mes": "node scripts/verify-quality-workflow.mjs && node scripts/verify-quality-request-retry.mjs",
     "preview": "vite preview",
     "postinstall": "echo 'Dependencies installed successfully'"
   },
@@ -72,6 +73,7 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
     "@eslint/js": "^9.9.0",
     "@playwright/test": "^1.55.0",
     "@tailwindcss/aspect-ratio": "^0.4.2",

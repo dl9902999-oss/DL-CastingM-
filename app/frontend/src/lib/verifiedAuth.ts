@@ -37,7 +37,7 @@ export function createVerifiedAuth(client: SupabaseClient) {
         typeof data.access_token !== 'string' || typeof data.refresh_token !== 'string' ||
         typeof data.employee_id !== 'string' || typeof data.name !== 'string' ||
         !['Admin', 'Production', 'QC', 'Warehouse'].includes(data.role) ||
-        !Array.isArray(data.permissions) || !data.permissions.includes('/quality') ||
+        !Array.isArray(data.permissions) || !data.permissions.some((path: string) => ['/quality','/outsourcing','/molding','/work-orders','/warehouse','/shipment'].includes(path)) ||
         !data.permissions.every((p: unknown) => typeof p === 'string' && allowedPaths.has(p))) {
       throw new Error('雲端員工身分尚未連結或密碼不相符');
     }

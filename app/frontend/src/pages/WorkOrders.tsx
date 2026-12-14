@@ -1,3 +1,4 @@
+import { readOrderWorkflowProgress } from '@/lib/qualityWorkflow';
 import { readCloudPourings } from '@/lib/pouringService';
 import type { MeltPouring } from '@/lib/supabaseStore';
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -357,6 +358,14 @@ export default function WorkOrders() {
     return unsubscribe;
   }, [toast, loadWorkOrders]);
 
+  const [workflowProgress,setWorkflowProgress]=useState<Awaited<ReturnType<typeof readOrderWorkflowProgress>>|null>(null);
+  useEffect(()=>{
+    let active=true;
+    setWorkflowProgress(null);
+    void readOrderWorkflowProgress().then(rows=>{if(active)setWorkflowProgress(rows);}).catch(()=>{if(active)setWorkflowProgress(null);});
+    return ()=>{active=false;};
+  },[syncTrigger]);
+
   const getStartedQty = (orderId: string) => {
     return batches.filter(b => b.work_order_id === orderId).reduce((sum, b) => sum + b.quantity_planned, 0);
   };
@@ -374,6 +383,9 @@ export default function WorkOrders() {
   // Derive display status based on batch quantities and pouring status
   const getDisplayStatus = (order: WorkOrder) => {
     const startedQty = getStartedQty(order.id);
+    const progress=workflowProgress?.find(r=>r.work_order_id===order.id);
+    if (order.status !== 'Cancelled' && progress && order.quantity>0 && progress.shipped>=order.quantity)
+      return {label:'已出貨完成',cls:'bg-green-500/20 text-green-400'};
     if (pourings === null && order.status !== 'Cancelled') return { label: '澆注狀態待確認', cls: 'bg-zinc-600 text-zinc-300' };
     if (order.status === 'Cancelled') return { label: '已取消', cls: 'bg-zinc-600 text-zinc-300' };
 
@@ -389,15 +401,12 @@ export default function WorkOrders() {
     if (orderBatches.some(batch => pouredByBatch(batch) > 0)) return { label: '部分澆注', cls: 'bg-purple-500/20 text-purple-400' };
 
     // 未選入已保存爐次的造模批次仍保留原造模進度。
-    if (order.status === 'Completed' || startedQty >= order.quantity) {
-      if (orderBatches.length === 0) return { label: '已完成', cls: 'bg-green-500/20 text-green-400' };
-
-      // Check if all batches have closing_photos (合模完成)
-      const allMoldClosed = orderBatches.every(b => b.closing_photos && b.closing_photos.length > 0);
-      if (allMoldClosed) return { label: '合模完成', cls: 'bg-teal-500/20 text-teal-400' };
-
-      return { label: '已完成', cls: 'bg-green-500/20 text-green-400' };
-    }
+    const molded=orderBatches.reduce((n,b)=>n+(b.quantity_completed||0),0);
+    const allMoldClosed=orderBatches.length>0 && orderBatches.every(b=>b.quantity_completed>=b.quantity_planned && b.closing_photos?.length>0);
+    const planned=startedQty+(progress?.outsourced??0);
+    if (allMoldClosed && molded>=order.quantity) return {label:'合模完成',cls:'bg-teal-500/20 text-teal-400'};
+    if (molded>0) return {label:'部分造模',cls:'bg-cyan-500/20 text-cyan-400'};
+    if (planned>=order.quantity && order.quantity>0) return {label:'已排程',cls:'bg-blue-500/20 text-blue-400'};
 
     if (startedQty > 0) return { label: '部分造模', cls: 'bg-cyan-500/20 text-cyan-400' };
     if (order.status === 'Partial') return { label: '部分造模', cls: 'bg-cyan-500/20 text-cyan-400' };
@@ -770,7 +779,8 @@ export default function WorkOrders() {
                   <SelectItem value="合模完成" className="text-zinc-200">合模完成</SelectItem>
                   <SelectItem value="部分澆注" className="text-zinc-200">部分澆注</SelectItem>
                   <SelectItem value="已澆注完成" className="text-zinc-200">已澆注完成</SelectItem>
-                  <SelectItem value="已完成" className="text-zinc-200">已完成</SelectItem>
+                  <SelectItem value="已排程" className="text-zinc-200">已排程</SelectItem>
+                  <SelectItem value="已出貨完成" className="text-zinc-200">已出貨完成</SelectItem>
                   <SelectItem value="已取消" className="text-zinc-200">已取消</SelectItem>
                 </SelectContent>
               </Select>
@@ -838,8 +848,12 @@ export default function WorkOrders() {
                       </div>
                       <div id={`order-details-${order.id}`} hidden={collapsedOrders.has(order.id)}>
                       <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-zinc-400 mt-1">
-                        <span>已開工數量: <span className="text-zinc-200">{getStartedQty(order.id)}</span></span>
-                        <span>餘剩數量: <span className={`${order.quantity - getStartedQty(order.id) <= 0 ? 'text-green-400' : 'text-amber-300'}`}>{order.quantity - getStartedQty(order.id)}</span></span>
+                        <span>廠內已排程: <span className="text-zinc-200">{getStartedQty(order.id)}</span></span>
+                        <span>實際造模：{batches.filter(b=>b.work_order_id===order.id).reduce((n,b)=>n+(b.quantity_completed||0),0)} 件</span>
+                        {(() => {
+                          const p=workflowProgress?.find(r=>r.work_order_id===order.id);
+                          return <span>{workflowProgress ? `未排程 ${Math.max(0,order.quantity-getStartedQty(order.id)-(p?.outsourced??0))} 件 · 已委外 ${p?.outsourced??0} 件 · 品檢已放行 ${p?.released??0} 件 · 已出貨 ${p?.shipped??0} 件` : '委外、放行與出貨待確認'}</span>;
+                        })()}
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1 text-xs text-zinc-400 empty:hidden mt-1">
                         {!order.items?.length && order.estimated_weight > 0 && <span>預估重量: <span className="text-zinc-200">{order.estimated_weight}kg</span></span>}

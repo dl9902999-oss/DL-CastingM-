@@ -8,7 +8,7 @@ const code = ts.transpileModule(readFileSync('src/hooks/useQualityWorkflow.ts', 
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText;
 const command = { action: 'manufacture', work_order_id: 'w', work_order_item_id: 'i', quantity: 2, supplier: '廠商' };
-const snapshot = { contract_version: 2, sources: [], jobs: [], outsourcing: [], orders: [] };
+const snapshot = { contract_version: 4, sources: [], jobs: [], outsourcing: [], orders: [] };
 let assertions = 0;
 const equal = (actual, expected, label) => { assert.equal(actual, expected, label); assertions++; };
 function harness() {
@@ -31,7 +31,8 @@ function harness() {
       '@/contexts/AuthContext': { useAuth: () => ({ user: owner ? { id: owner } : null }) },
       '@/hooks/use-toast': { toast: message => messages.push(message) },
       '@/lib/qualityWorkflow': {
-        readQualityWorkflow: async () => { if (readFails) throw Error('清單失敗'); return snapshot; },
+        QualityCommandRejected: class extends Error {},
+        readQualityWorkflow: async () => { if (readFails) throw Error('清單失敗'); return {...snapshot,actor_id:owner}; },
         runQualityCommand: async (value, id) => {
           calls.push({ command: JSON.parse(JSON.stringify(value)), id });
           const key = JSON.stringify(value);
@@ -83,7 +84,7 @@ if (!before) {
   env.setReadFails(false); await h.reload(); h = page.render();
   env.setStorageFails(true); await h.execute(command, '已建立'); equal(env.calls.length, calls, '無法持久保存則不送RPC');
   env.setStorageFails(false);
-  env.storage.set('quality-workflow:pending:v1:user-a', '{broken');
+  env.storage.set('quality-workflow:pending:v4:user-a', '{broken');
   await h.execute(command, '已建立'); equal(env.calls.length, calls, '損壞記錄不可忽略而建立新ID');
 
   const isolated = harness(); let p = isolated.mount(), c = await p.init(); await c.execute(command, '已建立');

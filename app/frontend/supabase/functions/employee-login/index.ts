@@ -59,7 +59,7 @@ function validPermissions(value: unknown, role: string): value is string[] {
   return Array.isArray(value) && value.every((path: unknown) =>
     typeof path === 'string' && allowedPaths.has(path) &&
     (role === 'Admin' || !['/user-management', '/sync-verify'].includes(path))) &&
-    value.includes('/quality');
+    value.some(path => ['/quality','/outsourcing','/molding','/work-orders','/warehouse','/shipment'].includes(path));
 }
 
 export function createEmployeeLoginHandler(

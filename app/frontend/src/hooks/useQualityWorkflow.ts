@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from '@/hooks/use-toast';
-import { readQualityWorkflow, requiresManualDispositionCheck, runQualityCommand, type WorkflowCommand, type WorkflowSnapshot } from '@/lib/qualityWorkflow';
+import { readQualityWorkflow, QualityCommandRejected, runQualityCommand, type WorkflowCommand, type WorkflowSnapshot } from '@/lib/qualityWorkflow';
 
 interface PendingRequest {
   id: string;
@@ -38,7 +38,7 @@ function commandKey(command: WorkflowCommand): string {
 
 export function useQualityWorkflow(trigger?: unknown) {
   const { user } = useAuth();
-  const storageKey = user?.id ? `quality-workflow:pending:v1:${user.id}` : null;
+  const storageKey = user?.id ? `quality-workflow:pending:v4:${user.id}` : null;
   const [snapshot, setSnapshot] = useState<WorkflowSnapshot | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -55,14 +55,11 @@ export function useQualityWorkflow(trigger?: unknown) {
   const syncPending = useCallback(() => {
     try {
       const pending = storageKey ? readPending(storageKey) : null;
-      const needsManualCheck = pending ? requiresManualDispositionCheck(pending.id) : false;
       setPendingRequest(!!pending);
-      setManualDispositionCheck(needsManualCheck);
+      setManualDispositionCheck(false);
       setPendingNotice(pending ? pending.confirmed
         ? '上一筆已確認完成，但本機重試紀錄尚未清理；請按下「核對待確認請求」，勿重新建單。'
-        : needsManualCheck
-          ? '去向單結果尚未確認。為避免重複入庫或出貨，已停用重送；請先核對現有入庫／出貨清單，勿再次操作。'
-          : '上一筆操作結果尚未確認。重新讀取清單不代表成功；請以保存的原請求核對，勿更換內容。' : '');
+        : '上一筆操作結果尚未確認。重新讀取清單不代表成功；請以保存的原請求核對，勿更換內容。' : '');
     } catch {
       setPendingRequest(true);
       setManualDispositionCheck(true);
@@ -76,6 +73,7 @@ export function useQualityWorkflow(trigger?: unknown) {
     syncPending();
     try {
       const data = await readQualityWorkflow();
+      if (data.actor_id !== user?.id) throw new Error('雲端員工身分不一致，請重新登入。');
       if (version !== generation.current) return false;
       setSnapshot(data);
       setError('');
@@ -88,9 +86,10 @@ export function useQualityWorkflow(trigger?: unknown) {
     } finally {
       if (version === generation.current) setLoading(false);
     }
-  }, [syncPending]);
+  }, [syncPending, user?.id]);
   useEffect(() => {
     mounted.current = true;
+    setSnapshot(null);
     void reload();
     const handleLocalChange = () => { void reload(); };
     window.addEventListener('storage', handleLocalChange);
@@ -143,6 +142,10 @@ export function useQualityWorkflow(trigger?: unknown) {
       return true;
     } catch (err) {
       if (isCurrent()) {
+        if (err instanceof QualityCommandRejected) {
+          try { localStorage.removeItem(storageKey); } catch { /* 保留重試保護 */ }
+          await reload();
+        }
         syncPending();
         toast({ title: '操作未確認完成', description: err instanceof Error ? err.message : '請保留內容並以原請求重試。', variant: 'destructive' });
       }

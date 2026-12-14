@@ -39,7 +39,7 @@ BEGIN
     FROM public.employee_memberships m
     WHERE m.employee_id=p_employee_id
       AND m.role IN ('Admin','Production','QC','Warehouse')
-      AND m.permissions @> ARRAY['/quality']::text[];
+      AND m.permissions && ARRAY['/quality','/outsourcing','/molding','/work-orders','/warehouse','/shipment']::text[] AND coalesce((to_jsonb(m)->>'enabled')::boolean,true);
   RETURN mapping;
 END;
 $$;
